@@ -8,7 +8,7 @@
  * 只有一个工具 token_saver（status / on / off / preview / reset），
  * 描述写得很短，尽量不占 token。
  */
-import { mkdir, readFile, readdir, stat, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, open, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, join, resolve, sep } from 'node:path'
 import { compact, compactHtml, estimateTokens } from './lib/compact.mjs'
@@ -16,7 +16,7 @@ import { compact, compactHtml, estimateTokens } from './lib/compact.mjs'
 export const name = 'dsh-token-saver'
 export const inject = ['tools']
 
-const VERSION = '0.3.2'
+const VERSION = '0.3.4'
 
 const DEFAULTS = {
   enabled: true,
@@ -128,12 +128,13 @@ export function apply(ctx, config = {}) {
   }
   function trimSessions() {
     if (sessions.size <= SESSION_KEEP) return
+    // 当前会话不能淘汰：session 变量正指着它，淘汰后继续往一个不在 Map 里的对象记账，
+    // 小条还在涨、op=sessions 里却看不到这条，而且下次 statsFor 会重建一个空记录。
     const order = [...sessions.entries()]
-      .filter(([, rec]) => rec.compressed > 0 || rec.calls > 0)
+      .filter(([sid, rec]) => sid !== currentSid && (rec.compressed > 0 || rec.calls > 0))
       .sort((a, b) => (a[1].lastAt ?? 0) - (b[1].lastAt ?? 0))
-    for (const [sid] of order.slice(0, sessions.size - SESSION_KEEP)) {
-      sessions.delete(sid)
-    }
+    const extra = sessions.size - SESSION_KEEP
+    for (const [sid] of order.slice(0, Math.max(0, extra))) sessions.delete(sid)
   }
   function sessionIdOf(exec) {
     const agent = exec?.agent
@@ -189,6 +190,8 @@ export function apply(ctx, config = {}) {
     nearDupLines: 0,
   }
   let enabled = cfg.enabled !== false
+  // 小条轮询计数（只在本进程内），给 status 用来证明「后台标签页不再请求」
+  let stateHits = 0
 
   // ---- 存档 -------------------------------------------------------------
   let pruneBusy = false
@@ -210,7 +213,17 @@ export function apply(ctx, config = {}) {
   async function saveArchive(tool, text) {
     try {
       await mkdir(archiveDir, { recursive: true })
-      const file = join(archiveDir, `${nowStamp()}-${tool.replace(/[^\w.-]/g, '_')}.log`)
+      // 同一毫秒里两次落盘（一次工具调用有多个大文本块）不能互相覆盖
+      const base = `${nowStamp()}-${tool.replace(/[^\w.-]/g, '_')}`
+      let file = join(archiveDir, `${base}.log`)
+      for (let n = 2; ; n++) {
+        try {
+          await stat(file)
+          file = join(archiveDir, `${base}-${n}.log`)
+        } catch {
+          break
+        }
+      }
       await writeFile(file, text, 'utf8')
       session.archived++
       lifetime.archiveFiles++
@@ -229,25 +242,42 @@ export function apply(ctx, config = {}) {
         .filter(([, rec]) => rec.compressed > 0 || rec.calls > 0)
         .sort((a, b) => (b[1].lastAt ?? 0) - (a[1].lastAt ?? 0)),
     )
+  let flushBusy = false
+  let flushPending = false
   async function flush() {
+    // 串行化：上一次还在写就记一笔「写完后再说」，避免两次写交错产出半个文件
+    if (flushBusy) {
+      flushPending = true
+      return
+    }
+    flushBusy = true
     try {
       await mkdir(root, { recursive: true })
-      await writeFile(
-        statsFile,
+      const body =
         JSON.stringify(
           {
             plugin: name,
             version: VERSION,
             updatedAt: new Date().toISOString(),
+            enabled,
             lifetime,
             sessions: serializableSessions(),
           },
           null,
           2,
-        ) + '\n',
-        'utf8',
-      )
-    } catch {}
+        ) + '\n'
+      // 先写临时文件再 rename：中途被杀也不会留下被截断的 stats.json
+      const tmp = join(root, `.stats.${process.pid}.${Date.now()}.tmp`)
+      await writeFile(tmp, body, 'utf8')
+      await rename(tmp, statsFile)
+    } catch {
+    } finally {
+      flushBusy = false
+      if (flushPending) {
+        flushPending = false
+        void flush()
+      }
+    }
   }
   function persist() {
     if (timer) return
@@ -258,7 +288,7 @@ export function apply(ctx, config = {}) {
     timer?.unref?.()
   }
 
-  void (async () => {
+  const ready = (async () => {
     try {
       const raw = JSON.parse(await readFile(statsFile, 'utf8'))
       if (raw && typeof raw === 'object' && raw.lifetime) {
@@ -275,6 +305,10 @@ export function apply(ctx, config = {}) {
         if (lifetime.rawChars < lifetime.savedChars) {
           lifetime.rawChars = lifetime.savedChars + lifetime.outChars
         }
+      }
+      // 开关状态也要活过重启：关掉之后重启不该自己又打开
+      if (raw && typeof raw === 'object' && typeof raw.enabled === 'boolean') {
+        enabled = raw.enabled
       }
       if (raw && typeof raw === 'object' && raw.sessions && typeof raw.sessions === 'object') {
         for (const [sid, value] of Object.entries(raw.sessions)) {
@@ -302,11 +336,13 @@ export function apply(ctx, config = {}) {
   // ---- 钩子：压缩工具输出 ----------------------------------------------
   ctx.on('tools/post-execute', async (exec, result, next) => {
     try {
-      if (!enabled) return next()
+      await ready
       const tool = String(exec?.name ?? exec?.toolName ?? '')
       // 先绑会话：即使这个工具被跳过（read / edit / token_saver 本身），
       // 小条和 status 也该知道「现在在哪个会话」，否则重启后要等第一次压缩才认人。
+      // 关掉压缩时也绑：小条该显示「已关」，而不是「待命中」。
       const rec = bindSession(exec)
+      if (!enabled) return next()
       const isHtml = cfg.htmlTools.includes(tool)
       if (!tool || HARD_SKIP.has(tool) || (!cfg.tools.includes(tool) && !isHtml)) return next()
 
@@ -318,6 +354,7 @@ export function apply(ctx, config = {}) {
       rec.lastTool = tool
       rec.lastAt = Date.now()
       if (!rec.firstAt) rec.firstAt = rec.lastAt
+      persist()
 
       const replaced = []
       let touched = false
@@ -356,13 +393,13 @@ export function apply(ctx, config = {}) {
         const tokensBefore = estimateTokens(block.text)
         const tokensAfter = estimateTokens(text)
         const tokensSaved = Math.max(0, tokensBefore - tokensAfter)
-        session.compressed++
-        session.rawChars += block.text.length
-        session.outChars += text.length
-        session.savedChars += saved
-        session.savedTokens += tokensSaved
-        session.errorLines += out.errorLines ?? 0
-        session.nearDupLines += out.stats?.nearDupLines ?? 0
+        rec.compressed++
+        rec.rawChars += block.text.length
+        rec.outChars += text.length
+        rec.savedChars += saved
+        rec.savedTokens += tokensSaved
+        rec.errorLines += out.errorLines ?? 0
+        rec.nearDupLines += out.stats?.nearDupLines ?? 0
         lifetime.compressed++
         lifetime.rawChars += block.text.length
         lifetime.outChars += text.length
@@ -381,6 +418,22 @@ export function apply(ctx, config = {}) {
   })
 
   // ---- 工具：token_saver ------------------------------------------------
+  // ---- 限长读：归档可以很大，别为了一次 preview 把整份 MB 级日志读进内存 ----
+  const PREVIEW_MAX = 2 * 1024 * 1024
+  const READ_MAX = 16 * 1024 * 1024
+  async function readCapped(file, maxBytes) {
+    const fh = await open(file, 'r')
+    try {
+      const info = await fh.stat()
+      const take = Math.min(info.size, maxBytes)
+      const buf = Buffer.alloc(take)
+      const { bytesRead } = await fh.read(buf, 0, take, 0)
+      return { text: buf.subarray(0, bytesRead).toString('utf8'), truncated: info.size > take, size: info.size }
+    } finally {
+      await fh.close()
+    }
+  }
+
   // ---- 归档路径解析：只允许读 archiveDir 里面的文件 ----
   function resolveArchive(input) {
     const raw = String(input ?? '').trim()
@@ -443,6 +496,7 @@ export function apply(ctx, config = {}) {
         },
       },
       async execute(args) {
+        await ready
         const op = String(args?.op ?? 'status')
         if (op === 'on' || op === 'off') {
           enabled = op === 'on'
@@ -483,9 +537,12 @@ export function apply(ctx, config = {}) {
         if (op === 'preview') {
           let source = typeof args?.text === 'string' ? args.text : ''
           const path = typeof args?.path === 'string' ? args.path : ''
+          let previewNote = ''
           if (!source && path) {
             try {
-              source = await readFile(path, 'utf8')
+              const got = await readCapped(path, PREVIEW_MAX)
+              source = got.text
+              if (got.truncated) previewNote = `（文件 ${int(got.size)} 字节，只读了前 ${int(PREVIEW_MAX)} 字节）`
             } catch (error) {
               return { report: `读不到 ${path}：${error?.message ?? error}` }
             }
@@ -496,7 +553,7 @@ export function apply(ctx, config = {}) {
           const out = compact(source, cfg)
           const sample = out.text.length > 900 ? `${out.text.slice(0, 900)}\n…` : out.text
           const lines = [
-            `原文 ${int(source.length)} 字 ≈ ${int(estimateTokens(source))} token`,
+            `原文 ${int(source.length)} 字 ≈ ${int(estimateTokens(source))} token${previewNote}`,
             `压缩 ${int(out.text.length)} 字 ≈ ${int(estimateTokens(out.text))} token（省 ${pct(source.length, out.text.length)}）`,
             out.skipped
               ? `未压缩：命中保护规则（${out.skipped}）`
@@ -532,8 +589,11 @@ export function apply(ctx, config = {}) {
           const file = resolveArchive(args?.path)
           if (!file) return { report: 'path 要给归档文件名（先 op=logs 列出），只能是 archive 目录里的文件' }
           let raw = ''
+          let showNote = ''
           try {
-            raw = await readFile(file, 'utf8')
+            const got = await readCapped(file, READ_MAX)
+            raw = got.text
+            if (got.truncated) showNote = `（文件 ${int(got.size)} 字节，只读了前 ${int(READ_MAX)} 字节）`
           } catch (error) {
             return { report: `读不到 ${file}：${error?.message ?? error}` }
           }
@@ -545,7 +605,7 @@ export function apply(ctx, config = {}) {
           const more = all.length - consumed
           const head = `--- ${basename(file)} 第 ${from}-${consumed} 行 / 共 ${all.length} 行${
             more > 0 ? `，还有 ${more} 行（from=${consumed + 1}）` : ''
-          } ---`
+          }${showNote} ---`
           return { report: [head, ...slice].join('\n') }
         }
         if (op === 'grep') {
@@ -555,7 +615,9 @@ export function apply(ctx, config = {}) {
           if (!file) return { report: 'path 要给归档文件名（先 op=logs 列出）' }
           let raw = ''
           try {
-            raw = await readFile(file, 'utf8')
+            const got = await readCapped(file, READ_MAX)
+            raw = got.text
+            if (got.truncated) raw += `\n[token-saver：文件 ${int(got.size)} 字节，只搜了前 ${int(READ_MAX)} 字节]`
           } catch (error) {
             return { report: `读不到 ${file}：${error?.message ?? error}` }
           }
@@ -601,6 +663,7 @@ export function apply(ctx, config = {}) {
             `本会话（${sessionLabel(currentSid)}${session.title ? ` · ${session.title}` : ''}）：处理 ${int(session.calls)} 次，压缩 ${int(session.compressed)} 次，省 ${int(session.savedChars)} 字 ≈ ${int(session.savedTokens)} token`,
             `　其中回捞错误行 ${int(session.errorLines)} 条，折叠近似重复行 ${int(session.nearDupLines)} 行`,
             `累计（自 ${since}，${int([...sessions.values()].filter((rec) => rec.compressed > 0).length)} 个会话）：压缩 ${int(lifetime.compressed)} 次，省 ${int(lifetime.savedChars)} 字 ≈ ${int(lifetime.savedTokens)} token`,
+            `轮询：本进程已响应 ${int(stateHits)} 次（10 秒没用户操作就该停住）`,
             '每个会话各省多少：token_saver op=sessions',
             `归档：${archiveDir}（${names.length} 个文件，保留最近 ${int(cfg.maxArchives)} 个；op=logs 列出，op=show/grep 读）`,
           ].join('\n'),
@@ -620,6 +683,7 @@ export function apply(ctx, config = {}) {
     nearDup: cfg.nearDup,
     minChars: cfg.minChars,
     minGain: cfg.minGain,
+    stateHits,
     sessionId: currentSid,
     sessionLabel: sessionLabel(currentSid),
     sessionTitle: session.title ?? null,
@@ -731,6 +795,11 @@ export function apply(ctx, config = {}) {
         path: '/api/token-saver/state',
         handler: (req, res) => {
           if (!bridgeAllowed(req, res)) return
+          if (req.method && req.method !== 'GET' && req.method !== 'HEAD') {
+            writeJson(res, 405, { ok: false, error: 'method not allowed' })
+            return
+          }
+          stateHits++
           writeJson(res, 200, statePayload())
         },
       },

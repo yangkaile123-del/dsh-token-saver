@@ -13,6 +13,9 @@
         var inject = ["slots"];
 
         var FLASH_CSS = "@keyframes tokenSaverFlash{0%{transform:scale(1);opacity:.7}40%{transform:scale(1.04)}100%{transform:scale(1);opacity:1}}";
+        // 轮询周期；以及「多久没有任何用户操作就算没人看」的阈值
+        var POLL_MS = 2000;
+        var IDLE_MS = 10000;
         var FLASH_MS = 1400;
 
         var PILL_STYLE = {
@@ -180,21 +183,79 @@
 
           react.useEffect(function () {
             var alive = true;
+            var timer = null;
+            var delay = POLL_MS;
+            // 手机上 App 退到后台主线程照样跑，document.hidden 也常是 false，
+            // 所以不能靠它判断「没人在看」：改成看最后一次用户操作（输入、点按、滚动）距今多久，
+            // 超过 IDLE_MS 就暂停轮询，有任何交互再立刻恢复。
+            var lastActive = Date.now();
+            var EVENTS = ["pointerdown", "pointerup", "keydown", "input", "wheel",
+              "touchstart", "touchmove", "scroll", "focusin"];
+            function markActive() {
+              var wasIdle = Date.now() - lastActive >= IDLE_MS;
+              lastActive = Date.now();
+              // 从闲到忙：立刻拉一次，别等下一个 2 秒周期
+              if (wasIdle && alive) {
+                delay = POLL_MS;
+                if (timer) { clearTimeout(timer); timer = null; }
+                load();
+              }
+            }
+            function idle() {
+              return Date.now() - lastActive >= IDLE_MS;
+            }
+            function schedule() {
+              if (!alive || timer) return;
+              timer = setTimeout(load, delay);
+            }
             function load() {
+              timer = null;
+              if (!alive) return;
+              if (idle()) return; // 没人操作：停在这里，等工具/按键把它叫醒
               readState().then(function (body) {
                 if (!alive) return;
                 setRuntime(body);
                 setBridgeError("");
+                delay = POLL_MS;
               }).catch(function (err) {
                 if (!alive) return;
                 setBridgeError(String((err && err.message) || err));
-              });
+                // 桥挂了别每 2 秒撞一次：退避到最多 15 秒
+                delay = Math.min(15000, Math.round(delay * 1.5));
+              }).then(schedule);
             }
+            function onPageHide() {
+              // 页面被收走：直接熄火，等 pageshow 重新点火
+              if (timer) { clearTimeout(timer); timer = null; }
+            }
+            function onPageShow() {
+              if (!alive) return;
+              lastActive = Date.now();
+              delay = POLL_MS;
+              if (timer) { clearTimeout(timer); timer = null; }
+              load();
+            }
+            EVENTS.forEach(function (name) {
+              window.addEventListener(name, markActive, { passive: true, capture: true });
+            });
+            window.addEventListener("pageshow", onPageShow);
+            window.addEventListener("pagehide", onPageHide);
             load();
-            var timer = setInterval(load, 2000);
+            // 兜底心跳：idle 时 timer 链是断的，没人碰屏幕也得知道啥时候恢复
+            var heartbeat = setInterval(function () {
+              if (!alive) return;
+              if (!idle() && !timer) load();
+              else if (idle() && timer) { clearTimeout(timer); timer = null; }
+            }, 15000);
             return function () {
               alive = false;
-              clearInterval(timer);
+              if (timer) clearTimeout(timer);
+              clearInterval(heartbeat);
+              EVENTS.forEach(function (name) {
+                window.removeEventListener(name, markActive, { passive: true, capture: true });
+              });
+              window.removeEventListener("pageshow", onPageShow);
+              window.removeEventListener("pagehide", onPageHide);
             };
           }, []);
 
@@ -360,6 +421,15 @@
               {
                 style: pillStyle,
                 onClick: onClickPill,
+                onKeyDown: function (event) {
+                  if (event.key !== "Enter" && event.key !== " ") return;
+                  event.preventDefault();
+                  onClickPill(event);
+                },
+                role: "button",
+                tabIndex: 0,
+                "aria-expanded": open ? "true" : "false",
+                "aria-label": (enabled ? "token-saver 已开启" : "token-saver 已关闭") + "，回车展开明细",
                 title: title,
                 "data-plugin": "dsh-token-saver",
                 "data-state": enabled ? "on" : "off"
@@ -374,6 +444,8 @@
                   style: SWITCH_STYLE,
                   onClick: onToggleClick,
                   title: enabled ? "压缩已开启，点这里关闭" : "压缩已关闭，点这里开启",
+                  "aria-label": enabled ? "关闭 token-saver 压缩" : "开启 token-saver 压缩",
+                  "aria-pressed": enabled ? "true" : "false",
                   "data-switch": enabled ? "on" : "off",
                   disabled: pending
                 },

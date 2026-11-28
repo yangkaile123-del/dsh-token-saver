@@ -122,6 +122,10 @@ HTML / 网页结果（`htmlTools`）走另一条前处理：删 `<script>/<style
 ## 小条
 
 `conversation.input.dock` 槽位里注册 `dsh-token-saver:pill`（order 28），每 2 秒轮询 `/api/token-saver/state`。
+**10 秒没有任何用户操作（输入 / 点按 / 滚动 / 按键）就暂停轮询**，一有交互立刻恢复并马上拉一次；
+请求失败按 1.5 倍退避到最多 15 秒。手机上 `document.hidden` 在 App 退到后台后常仍是 `false`，
+所以不用它判断，用的是「最后一次用户操作距今多久」。
+`op=status` 里的「轮询：本进程已响应 N 次」就是这个计数，用来确认暂停是否真的生效。
 
 ```
 ◉ 本会话 原文 82k → 27k 字 · 省 68% ｜累计 251k  │  ▪ 开
@@ -134,7 +138,7 @@ HTML / 网页结果（`htmlTools`）走另一条前处理：删 `<script>/<style
 
 ## 每个会话的统计
 
-按会话分开记账（session id + 标题），落盘在 `stats.json` 的 `sessions`，最多 120 个：
+按会话分开记账（session id + 标题），落盘在 `stats.json` 的 `sessions`，最多 120 个（淘汰最久没活动的，但永远不淘汰当前会话）；`enabled` 也在同一个文件里，所以开关状态跨重启保留：
 
 ```
 每个会话的总节省（共 3 个有记录，按最近活动排序）：
@@ -166,7 +170,7 @@ HTML / 网页结果（`htmlTools`）走另一条前处理：删 `<script>/<style
 
 ```sh
 npm run check   # node --check 三个入口文件
-npm test        # 冒烟：样本 → 压缩 → 断言省字率与保护规则
+npm test        # 两组：压缩函数冒烟 + test/host.mjs（桩 ctx 跑 apply：记账/开关持久化/会话淘汰/桥路由/限长读/越界）
 ```
 
 ```

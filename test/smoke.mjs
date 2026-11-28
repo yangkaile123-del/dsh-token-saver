@@ -139,6 +139,11 @@ assert.ok(htmlOut.text.includes('first item'), '列表项保留')
 assert.ok(htmlOut.text.includes('©'), 'HTML 实体解码')
 assert.ok(htmlOut.text.includes('10 < 20'), '&lt; 应解码')
 
+// 代码块里的缩进是内容，不能被空白规整压成一行
+const codeHtml = '<h2>Example</h2><pre><code>const a = 1\n  if (a) {\n    run()\n  }</code></pre><p>after</p>'
+const codeOut = compactHtml(codeHtml, { headChars: 4000, tailChars: 4000 })
+assert.ok(codeOut.text.includes('const a = 1\n  if (a) {\n    run()\n  }'), 'pre 里的换行/缩进必须原样保留：' + JSON.stringify(codeOut.text))
+
 const htmlProtected = compactHtml('<p>diff --git a/x b/x</p>\n<p>@@ -1,3 +1,3 @@</p>', {})
 assert.equal(htmlProtected.skipped, 'protected', '剥完标签后的 diff 仍应受保护')
 
