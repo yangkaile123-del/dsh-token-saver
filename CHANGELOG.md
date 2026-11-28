@@ -14,6 +14,12 @@
   也会认下当前会话，重启后不会一直显示「本会话（未开始）」。
 - `/api/token-saver/state` 新增 `sessions` 字段（最近 8 条有压缩记录的会话），供面板使用。
 
+### 文档
+
+- README 从 296 行压到 90 行，细节全部移到 `docs/details.md`
+- 顶部声明**目标平台是手机版 DSH（DSH Mobile / Android）**，并放上小条实际截图 `docs/assets/pill.jpg`
+- 修掉安装示例里写死的本机路径（`file:../../yang2/token-saver` → `file:./node_modules/dsh-token-saver`）
+
 ## v0.3.0 — 2026-11-28
 
 每个会话省了多少，现在分开算、分开展示。

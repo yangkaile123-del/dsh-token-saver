@@ -2,6 +2,12 @@
 
 README 只留了最短的路径；这里是全部细节。
 
+## 平台
+
+- **目标平台：手机版 DSH（DSH Mobile / Android）**，引擎跑在手机本地（Android 原生 bionic，Node 24），本插件在该环境下实测可用
+- 压缩钩子（`tools/post-execute`）与平台无关；小条依赖 Web 客户端的 `conversation.input.dock` 槽位，桌面版 DSH 若提供该槽位同样能用（未实测）
+- 文件都是纯 ESM、无原生依赖，不需要编译
+
 ## 安装
 
 ### 方式 B：当 profile bundle 装（推荐）

@@ -1,7 +1,7 @@
 {
   "name": "dsh-token-saver",
   "version": "0.3.2",
-  "description": "DSH 插件：压缩工具输出（ANSI 去噪、重复/近似重复行折叠、中段省略但保留错误行），HTML 先去标签，全文自动归档且可按行回查，按会话分别统计省下的字符与 token。",
+  "description": "DSH Mobile（手机版 DSH / Android）插件：工具输出进上下文前压缩，全文归档，输入框小条显示每个会话省了多少",
   "type": "module",
   "main": "./index.js",
   "keywords": [
@@ -12,7 +12,9 @@
     "cordis",
     "token",
     "compaction",
-    "context"
+    "context",
+    "dsh-mobile",
+    "android"
   ],
   "license": "MIT",
   "author": "yangkaile123-del",

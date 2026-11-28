@@ -2,7 +2,12 @@
 
 [![ci](https://github.com/yangkaile123-del/dsh-token-saver/actions/workflows/ci.yml/badge.svg)](https://github.com/yangkaile123-del/dsh-token-saver/actions/workflows/ci.yml) [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-> DSH 插件：在工具输出进入上下文之前把它压小，全文存盘随时可查。
+> **手机版 DSH（DSH Mobile / Android）插件**：在工具输出进入上下文之前把它压小，全文存盘随时可查。
+
+![输入框上方的小条](docs/assets/pill.jpg)
+
+本插件是为手机版 DSH 写的、在 DSH Mobile 上实测可用（引擎跑在手机本地，bionic / Node 24）。
+压缩钩子本身与平台无关，桌面版 DSH 只要提供 `conversation.input.dock` 槽位，小条也能用（未实测）。
 
 跑一次构建、一次测试、一个 `curl`，几万字进上下文，其中大半是重复行、颜色码和没人看的中段。
 这个插件把它们去噪、折叠、省略中段，**原文一字不丢地存到硬盘**，需要细节时 `read` / `grep` 回查。
@@ -10,7 +15,7 @@
 - 一条 900 行的构建日志：**6.4 万字 → 4.4 千字**（省 93%）
 - 中段里的报错会被专门捞回来，不会因为「在中间」被删掉
 - diff、私钥、证书原样放行
-- 输入框上方一条小条，实时显示**这个对话**省了多少
+- 输入框上方一条小条（就是上图），实时显示**这个对话**省了多少
 
 ---
 
