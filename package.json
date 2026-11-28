@@ -1,0 +1,65 @@
+{
+  "name": "dsh-token-saver",
+  "version": "0.1.0",
+  "description": "DSH 插件：压缩工具输出（ANSI 去噪、重复行折叠、中段省略），全文自动归档，实时统计省下的字符与 token。",
+  "type": "module",
+  "main": "./index.js",
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "dsh-bundle",
+    "cordis",
+    "token",
+    "compaction",
+    "context"
+  ],
+  "license": "MIT",
+  "author": "yangkaile123-del",
+  "homepage": "https://github.com/yangkaile123-del/dsh-token-saver#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yangkaile123-del/dsh-token-saver.git"
+  },
+  "bugs": {
+    "url": "https://github.com/yangkaile123-del/dsh-token-saver/issues"
+  },
+  "engines": {
+    "dsh": ">=0.2.1"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./client.js": "./client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "check": "node --check index.js && node --check client.js && node --check lib/compact.mjs",
+    "test": "node test/smoke.mjs"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "id": "dsh-token-saver",
+    "name": "Token Saver",
+    "version": "0.1.0",
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}

@@ -1,0 +1,238 @@
+# dsh-token-saver
+
+**DSH 插件 · 在工具输出进入上下文之前压缩它 · 全文自动归档 · 输入框实时省字小条**
+
+跑一条构建、一次测试、一个 `curl`，输出动辄几万字进上下文，其中 90% 是重复行、ANSI 颜色码和没人看的中段。
+这个插件挂在 `tools/post-execute` 瀑布上，把这类「噪声型输出」先去噪、再折叠、最后中段省略，**原文逐字存档**，模型需要细节时照旧 `read` / `grep` 回查。
+
+- 只改模型看见的那份文本块，工具本身、返回值、错误码一概不动
+- diff、PEM 私钥、证书**原样放行**，绝不改写
+- 压缩过一次就留一行标注：省略了多少字、全文在哪个文件
+- 输入框上方一条小条实时显示「原文 → 压缩后 · 省 X%」，点一下可开关
+
+---
+
+## 实测（本机，DSH Mobile + 引擎 0.2.x）
+
+| 场景 | 原文 | 压缩后 | 省 |
+|---|---|---|---|
+| 构建日志（26.5K 字） | 26,564 字 / ≈7,379 token | 4,377 字 / ≈1,231 token | **84%** |
+| 900 行带 ANSI 的访问日志 | 64,139 字 | 4,375 字 | **93%** |
+| smoke 测试样本（含重复行 119 行） | 34,819 字 / ≈9,672 token | 4,424 字 / ≈1,239 token | **87%** |
+
+对话本身、模型推理、`read`/`grep` 的精确输出都不在压缩范围内 —— 这是刻意的：省 token 不能以「模型看不见它需要的东西」为代价。
+
+---
+
+## 安装
+
+前提：DSH 引擎（DeepSeek Harness）已装好，你能找到 profile 目录 `<DSH_HOME>/profiles/<profile>/`。
+
+### 方式 A：插进 profile 补丁（最通用）
+
+```sh
+# 1. 放进 profile 的 node_modules
+cd <DSH_HOME>/profiles/<profile>
+git clone https://github.com/yangkaile123-del/dsh-token-saver node_modules/dsh-token-saver
+
+# 2. 在 profile 的 cordis.patch.yml 末尾追加（注意是数组项，缩进两格）
+```
+
+```yaml
+- insert:
+    - id: token-saver
+      name: dsh-token-saver
+      config:
+        enabled: true
+        tools: [bash, pwsh, job_output]
+```
+
+```sh
+# 3. 重启引擎：DSH 设置 → 重启引擎（中文界面：设置 → 重启引擎）
+```
+
+宿主端代码**不支持热重载**，改完必须重启引擎；输入框小条另需刷新一次 WebUI 页面。
+
+### 方式 B：当 profile bundle 装
+
+把包名写进 profile 的 `package.json`：
+
+```json
+{
+  "dsh": { "profile": { "bundles": ["dsh-token-saver", "...其它"] } }
+}
+```
+
+loader 会读包里的 `dsh.bundle.patch`（即 `cordis.patch.yml`）自动插入，不用手写补丁条目。
+
+### 验证
+
+装好后工具表里会出现 `token_saver`，在对话里喊一句：
+
+```
+token_saver status
+```
+
+或者直接让模型跑一条长输出命令，看输入框上方小条有没有跳数字。
+
+### 卸载
+
+1. 删掉 `cordis.patch.yml` 里那条 `token-saver`（bundle 方式则从 `bundles` 移除）
+2. 删掉 `node_modules/dsh-token-saver`
+3. 重启引擎
+4. 可选：删掉统计与存档 `rm -rf <DSH_HOME>/storages/token-saver`
+
+---
+
+## 配置
+
+全部可选项，写进 `config:` 即可，缺省值如下。
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `enabled` | `true` | 总开关；运行中也能用 `token_saver on/off` 切 |
+| `tools` | `["bash","pwsh","job_output"]` | 只处理这些工具的输出 |
+| `minChars` | `1800` | 单个文本块短于这个字数直接跳过，不折腾 |
+| `headChars` | `2200` | 保留开头多少字 |
+| `tailChars` | `2200` | 保留结尾多少字 |
+| `minGain` | `500` | 压完省不到这个字数就当作没压（避免白干） |
+| `archive` | `true` | 中段被省略时把原文落盘 |
+| `maxArchives` | `80` | 归档文件保留上限，超出按文件名（时间戳）删最旧 |
+
+几个实用调法：
+
+- 输出必须**逐行读完**（比如 `git diff`、编译错误清单）：把 `minChars` 调到 `8000`，或干脆从 `tools` 里去掉那个工具名
+- 想更狠：`headChars: 1200`、`tailChars: 1200`
+- 不想落盘：`archive: false`（代价是中段真的没了）
+
+---
+
+## 工具 `token_saver`
+
+| op | 作用 |
+|---|---|
+| `status` | 本会话 + 累计省下的字数/token、当前阈值、存档目录 |
+| `on` / `off` | 立即开关压缩，无需重启 |
+| `preview` | `text=` 给一段原文，或 `path=` 给本地文件，只看压缩前后对比，不动上下文 |
+| `reset` | 清零会话统计（累计统计保留） |
+
+```jsonc
+// 例：拿一份日志试压，不真的改上下文
+{ "op": "preview", "path": "/tmp/build.log" }
+```
+
+---
+
+## 输入框小条
+
+`conversation.input.dock` 槽位里注册了 `dsh-token-saver:pill`（order 28），显示内容：
+
+```
+原文 64.1k → 4.4k 字 · 省 93%
+```
+
+- 每 2 秒轮询 `/api/token-saver/state`
+- 点一下 = `POST /api/token-saver/switch` 开关压缩；关闭后变灰显示「token-saver 已关」
+- 数字是**本会话**累加，重启归零；累计值看 `token_saver status` 或 `storages/token-saver/stats.json`
+- 不想要小条：删掉 `package.json` 里的 `dsh.client` 字段即可，压缩功能不受影响
+
+---
+
+## 压缩到底做了什么
+
+按顺序：
+
+1. **去 ANSI / OSC 控制序列** —— 颜色码、终端标题、光标控制
+2. **CRLF → LF**，去掉行尾空白
+3. **连续空行折叠**成一行
+4. **连续重复行折叠**成一行，标注 `↳ 上一行重复 N 次`（日志里最常见的省字来源）
+5. **中段省略** —— 超过 `headChars` + `tailChars` 的部分替换成
+   `… （中间省略 54972 字 / 509 行，全文见归档） …`
+6. 末尾追加一行标注：`[token-saver：原文 64,139 字 → ~/storages/token-saver/archive/....log]`
+
+### 原样放行的东西
+
+- 命中 `diff --git`、`@@ -1,3 +1,3 @@`、`Index: xxx` 这类补丁内容
+- PEM 私钥 / 证书块
+- `read`、`write`、`edit`、`apply_patch`、`present`、`glob`、`grep`、`token_saver` 自己的输出
+
+判定逻辑在 `lib/compact.mjs`，纯函数，没有副作用，`npm test` 里就是拿它做冒烟。
+
+---
+
+## 文件位置
+
+| 东西 | 路径 |
+|---|---|
+| 归档全文 | `<DSH_HOME>/storages/token-saver/archive/<时间戳>-<工具名>.log` |
+| 累计统计 | `<DSH_HOME>/storages/token-saver/stats.json` |
+| 压缩逻辑 | `lib/compact.mjs` |
+| 钩子 + 工具 + 桥 | `index.js` |
+| 小条 | `client.js` |
+
+`stats.json` 形如：
+
+```json
+{
+  "plugin": "dsh-token-saver",
+  "version": "0.1.0",
+  "lifetime": {
+    "compressed": 8,
+    "savedChars": 142264,
+    "savedTokens": 39396,
+    "rawChars": 64139,
+    "outChars": 4375,
+    "archiveFiles": 8,
+    "since": "2026-11-28T07:29:40.494Z"
+  }
+}
+```
+
+---
+
+## 局限（先读再用）
+
+- **只省工具输出**。长对话、长文档、模型自己的推理不在范围内 —— 那些要靠裁会话或换模型
+- 中段省略对「必须逐行看完」的输出不友好。真需要时按标注路径 `read` 回来，或调大 `headChars`/`tailChars`
+- token 数是**估算**：CJK 字符按 1 字 ≈ 1 token，其余按 3.6 字 ≈ 1 token。真实计费以模型 tokenizer 为准
+- 宿主端（`index.js`）改动不热重载，改一次重启一次；客户端小条改动要刷页面
+- 小条的数字是本会话累加，跟 `stats.json` 的 lifetime 不是同一个口径
+
+---
+
+## 开发
+
+```sh
+npm run check   # node --check 三个入口文件
+npm test        # 冒烟：样本 → 压缩 → 断言省字率与保护规则
+```
+
+目录：
+
+```
+index.js           宿主插件：post-execute 钩子 / token_saver 工具 / /api 桥 / 统计
+client.js          Web 客户端：输入框小条（conversation.input.dock）
+lib/compact.mjs    纯函数压缩器
+test/smoke.mjs     冒烟测试
+cordis.patch.yml   bundle 自动插入用的补丁
+```
+
+---
+
+## English
+
+`dsh-token-saver` is a [DeepSeek Harness](https://github.com/deepseek-ai) (DSH) plugin that compacts noisy
+tool output (build logs, test runs, `curl` dumps) before it reaches the model context: ANSI stripping,
+blank/duplicate line folding, and middle-elision with the full original archived to disk. Diffs, PEM keys
+and certificates pass through untouched. A small pill above the composer shows the live savings.
+
+Install: clone into `<DSH_HOME>/profiles/<profile>/node_modules/dsh-token-saver`, add the `token-saver`
+insert entry to that profile's `cordis.patch.yml`, restart the engine.
+
+MIT licensed.
+
+---
+
+## License
+
+[MIT](LICENSE) © 2026 yangkaile123-del
