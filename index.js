@@ -16,7 +16,7 @@ import { compact, compactHtml, estimateTokens } from './lib/compact.mjs'
 export const name = 'dsh-token-saver'
 export const inject = ['tools']
 
-const VERSION = '0.2.0'
+const VERSION = '0.3.0'
 
 const DEFAULTS = {
   enabled: true,
@@ -95,7 +95,7 @@ export function apply(ctx, config = {}) {
   const archiveDir = join(root, 'archive')
   const statsFile = join(root, 'stats.json')
 
-  const session = {
+  const blankStats = () => ({
     calls: 0,
     compressed: 0,
     rawChars: 0,
@@ -107,6 +107,75 @@ export function apply(ctx, config = {}) {
     nearDupLines: 0,
     lastTool: null,
     lastAt: null,
+    firstAt: null,
+    title: null,
+  })
+  /** 每个会话（对话）各自一份统计：Map<sessionId, stats>。 */
+  const sessions = new Map()
+  const SESSION_KEEP = 120
+  let currentSid = null
+  let session = blankStats()
+
+  function statsFor(sid) {
+    let rec = sessions.get(sid)
+    if (!rec) {
+      rec = blankStats()
+      rec.firstAt = Date.now()
+      sessions.set(sid, rec)
+      trimSessions()
+    }
+    return rec
+  }
+  function trimSessions() {
+    if (sessions.size <= SESSION_KEEP) return
+    const order = [...sessions.entries()]
+      .filter(([, rec]) => rec.compressed > 0 || rec.calls > 0)
+      .sort((a, b) => (a[1].lastAt ?? 0) - (b[1].lastAt ?? 0))
+    for (const [sid] of order.slice(0, sessions.size - SESSION_KEEP)) {
+      sessions.delete(sid)
+    }
+  }
+  function sessionIdOf(exec) {
+    const agent = exec?.agent
+    const id = agent?.session?.id ?? agent?.sessionId ?? exec?.session?.id ?? exec?.sessionId
+    return typeof id === 'string' && id.length > 0 ? id : 'main'
+  }
+  function sessionLabel(sid) {
+    if (!sid) return '未开始'
+    const text = String(sid)
+    return text.length > 12 ? `…${text.slice(-8)}` : text
+  }
+  /** 切到该会话的统计；第一次见到它就把标题带上。 */
+  /**
+   * 会话标题：header 里通常没有，真正来源是 sessionTitle 服务（session/title 事件的投影）。
+   * 两端都试，取不到就留空，别让标题影响记账。
+   */
+  function titleOf(sessionObj) {
+    if (!sessionObj) return ''
+    const direct = sessionObj.header?.title
+    if (typeof direct === 'string' && direct.trim()) return direct.trim().slice(0, 60)
+    try {
+      const svc = ctx.get('sessionTitle')
+      const snap = svc && typeof svc.get === 'function' ? svc.get(sessionObj) : null
+      const text = snap && typeof snap.title === 'string' ? snap.title : ''
+      return text.trim().slice(0, 60)
+    } catch {
+      return ''
+    }
+  }
+
+  function bindSession(exec) {
+    const sid = sessionIdOf(exec)
+    const title = titleOf(exec?.agent?.session)
+    if (title) {
+      const rec = statsFor(sid)
+      rec.title = title
+    }
+    if (sid !== currentSid) {
+      currentSid = sid
+      session = statsFor(sid)
+    }
+    return session
   }
   const lifetime = {
     savedChars: 0,
@@ -154,6 +223,12 @@ export function apply(ctx, config = {}) {
 
   // ---- 统计落盘（去抖） -------------------------------------------------
   let timer = null
+  const serializableSessions = () =>
+    Object.fromEntries(
+      [...sessions.entries()]
+        .filter(([, rec]) => rec.compressed > 0 || rec.calls > 0)
+        .sort((a, b) => (b[1].lastAt ?? 0) - (a[1].lastAt ?? 0)),
+    )
   async function flush() {
     try {
       await mkdir(root, { recursive: true })
@@ -165,6 +240,7 @@ export function apply(ctx, config = {}) {
             version: VERSION,
             updatedAt: new Date().toISOString(),
             lifetime,
+            sessions: serializableSessions(),
           },
           null,
           2,
@@ -200,6 +276,22 @@ export function apply(ctx, config = {}) {
           lifetime.rawChars = lifetime.savedChars + lifetime.outChars
         }
       }
+      if (raw && typeof raw === 'object' && raw.sessions && typeof raw.sessions === 'object') {
+        for (const [sid, value] of Object.entries(raw.sessions)) {
+          if (!value || typeof value !== 'object') continue
+          const rec = blankStats()
+          for (const key of ['calls', 'compressed', 'rawChars', 'outChars', 'savedChars', 'savedTokens', 'archived', 'errorLines', 'nearDupLines']) {
+            rec[key] = Number(value[key]) || 0
+          }
+          if (rec.rawChars < rec.savedChars) rec.rawChars = rec.savedChars + rec.outChars
+          rec.lastTool = typeof value.lastTool === 'string' ? value.lastTool : null
+          rec.lastAt = Number(value.lastAt) || null
+          rec.firstAt = Number(value.firstAt) || null
+          rec.title = typeof value.title === 'string' ? value.title : null
+          sessions.set(String(sid), rec)
+        }
+        trimSessions()
+      }
     } catch {}
     if (!lifetime.since) {
       lifetime.since = new Date().toISOString()
@@ -218,9 +310,12 @@ export function apply(ctx, config = {}) {
       const blocks = result?.content
       if (!Array.isArray(blocks) || blocks.length === 0) return next()
 
-      session.calls++
-      session.lastTool = tool
-      session.lastAt = Date.now()
+      // 按会话分开记账：小条显示的就是「本会话」的总节省
+      const rec = bindSession(exec)
+      rec.calls++
+      rec.lastTool = tool
+      rec.lastAt = Date.now()
+      if (!rec.firstAt) rec.firstAt = rec.lastAt
 
       const replaced = []
       let touched = false
@@ -310,13 +405,13 @@ export function apply(ctx, config = {}) {
     sctx.tools.register({
       name: 'token_saver',
       description:
-        'token-saver：status 看省了多少；on|off 开关压缩；preview 预览压缩效果；logs 列归档；show 按行读归档；grep 在归档里搜；reset 清零会话统计。',
+        'token-saver：status 看省了多少；sessions 看每个会话各省多少；on|off 开关压缩；preview 预览压缩效果；logs 列归档；show 按行读归档；grep 在归档里搜；reset 清零本会话统计。',
       parameters: {
         type: 'object',
         properties: {
           op: {
             type: 'string',
-            enum: ['status', 'on', 'off', 'preview', 'logs', 'show', 'grep', 'reset'],
+            enum: ['status', 'sessions', 'on', 'off', 'preview', 'logs', 'show', 'grep', 'reset'],
             description: '要执行的动作，默认 status',
           },
           text: { type: 'string', description: 'preview：直接给一段原文' },
@@ -355,14 +450,33 @@ export function apply(ctx, config = {}) {
           }
         }
         if (op === 'reset') {
-          session.savedChars = 0
-          session.savedTokens = 0
-          session.compressed = 0
-          session.calls = 0
-          session.archived = 0
-          session.errorLines = 0
-          session.nearDupLines = 0
-          return { report: 'token-saver 会话统计已清零（累计统计保留）' }
+          const reset = blankStats()
+          reset.firstAt = Date.now()
+          Object.assign(session, reset)
+          trimSessions()
+          persist()
+          return { report: 'token-saver 本会话统计已清零（其它会话与累计统计保留，op=sessions 看全部）' }
+        }
+        if (op === 'sessions') {
+          const limit = Math.min(50, Math.max(1, Math.floor(Number(args?.limit) || 20)))
+          const rows = [...sessions.entries()]
+            .filter(([, rec]) => rec.compressed > 0 || rec.calls > 0)
+            .sort((a, b) => (b[1].lastAt ?? 0) - (a[1].lastAt ?? 0))
+            .slice(0, limit)
+          if (rows.length === 0) return { report: '还没有任何会话产生压缩记录' }
+          const lines = [`每个会话的总节省（共 ${rows.length} 个有记录，按最近活动排序）：`]
+          rows.forEach(([sid, rec], index) => {
+            const mark = sid === currentSid ? ' ← 本会话' : ''
+            const label = rec.title ? `${rec.title}（${sessionLabel(sid)}）` : sessionLabel(sid)
+            const ratio = rec.rawChars > 0 ? pct(rec.rawChars, rec.outChars) : '0%'
+            lines.push(
+              `${String(index + 1).padStart(2, ' ')}. ${label}${mark}　压缩 ${int(rec.compressed)} 次，省 ${int(
+                rec.savedChars,
+              )} 字 ≈ ${int(rec.savedTokens)} token（原文 ${int(rec.rawChars)} 字，省 ${ratio}）`,
+            )
+          })
+          lines.push(`累计（自 ${lifetime.since ? lifetime.since.slice(0, 10) : '今日'}）：省 ${int(lifetime.savedChars)} 字 ≈ ${int(lifetime.savedTokens)} token`)
+          return { report: lines.join('\n') }
         }
         if (op === 'preview') {
           let source = typeof args?.text === 'string' ? args.text : ''
@@ -482,9 +596,10 @@ export function apply(ctx, config = {}) {
             `HTML 工具：${cfg.htmlTools.length ? cfg.htmlTools.join('、') : '无'}（剥标签 + 文本压缩）`,
             `错误行回捞：${cfg.keepErrors ? `开（每条带 ${int(cfg.errorContext)} 行后文，上限 ${int(cfg.errorMaxLines)} 行）` : '关'}`,
             `近似重复折叠：${cfg.nearDup ? `开（连续 ≥${int(cfg.nearDupRun)} 行同骨架，总省 ≥${int(cfg.nearDupMinSaving)} 字才动手）` : '关'}`,
-            `本会话：处理 ${int(session.calls)} 次，压缩 ${int(session.compressed)} 次，省 ${int(session.savedChars)} 字 ≈ ${int(session.savedTokens)} token`,
+            `本会话（${sessionLabel(currentSid)}${session.title ? ` · ${session.title}` : ''}）：处理 ${int(session.calls)} 次，压缩 ${int(session.compressed)} 次，省 ${int(session.savedChars)} 字 ≈ ${int(session.savedTokens)} token`,
             `　其中回捞错误行 ${int(session.errorLines)} 条，折叠近似重复行 ${int(session.nearDupLines)} 行`,
-            `累计（自 ${since}）：压缩 ${int(lifetime.compressed)} 次，省 ${int(lifetime.savedChars)} 字 ≈ ${int(lifetime.savedTokens)} token`,
+            `累计（自 ${since}，${int([...sessions.values()].filter((rec) => rec.compressed > 0).length)} 个会话）：压缩 ${int(lifetime.compressed)} 次，省 ${int(lifetime.savedChars)} 字 ≈ ${int(lifetime.savedTokens)} token`,
+            '每个会话各省多少：token_saver op=sessions',
             `归档：${archiveDir}（${names.length} 个文件，保留最近 ${int(cfg.maxArchives)} 个；op=logs 列出，op=show/grep 读）`,
           ].join('\n'),
         }
@@ -503,6 +618,10 @@ export function apply(ctx, config = {}) {
     nearDup: cfg.nearDup,
     minChars: cfg.minChars,
     minGain: cfg.minGain,
+    sessionId: currentSid,
+    sessionLabel: sessionLabel(currentSid),
+    sessionTitle: session.title ?? null,
+    sessionCount: [...sessions.values()].filter((rec) => rec.compressed > 0).length,
     compressed: session.compressed,
     calls: session.calls,
     rawChars: session.rawChars,

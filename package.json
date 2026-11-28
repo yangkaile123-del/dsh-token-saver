@@ -1,7 +1,7 @@
 {
   "name": "dsh-token-saver",
-  "version": "0.2.0",
-  "description": "DSH 插件：压缩工具输出（ANSI 去噪、重复/近似重复行折叠、中段省略但保留错误行），HTML 先去标签，全文自动归档且可按行回查，实时统计省下的字符与 token。",
+  "version": "0.3.0",
+  "description": "DSH 插件：压缩工具输出（ANSI 去噪、重复/近似重复行折叠、中段省略但保留错误行），HTML 先去标签，全文自动归档且可按行回查，按会话分别统计省下的字符与 token。",
   "type": "module",
   "main": "./index.js",
   "keywords": [
@@ -50,7 +50,7 @@
     "manifestVersion": 1,
     "id": "dsh-token-saver",
     "name": "Token Saver",
-    "version": "0.1.0",
+    "version": "0.3.0",
     "bundle": {
       "patch": "./cordis.patch.yml"
     },

@@ -62,11 +62,15 @@ git clone https://github.com/yangkaile123-del/dsh-token-saver node_modules/dsh-t
 
 ```json
 {
+  "dependencies": { "dsh-token-saver": "file:/path/to/token-saver" },
   "dsh": { "profile": { "bundles": ["dsh-token-saver", "...其它"] } }
 }
 ```
 
-loader 会读包里的 `dsh.bundle.patch`（即 `cordis.patch.yml`）自动插入，不用手写补丁条目。
+两处都要写：`bundles` 决定它插不插进 loader 树，`dependencies` 决定插件管理器认不认它 ——
+**只写 `bundles` 会出现在 `list_bundles` 里但 `installed` 是 `false`，设置页的「已安装的插件」就不显示它**
+（踩过的坑）。loader 会读包里的 `dsh.bundle.patch`（即 `cordis.patch.yml`）自动插入，不用手写补丁条目；
+从 npm 安装则 `dependencies` 里写版本号即可。
 
 > 国内网络连不上 github.com 时：改用任意 GitHub 镜像站、或走代理，或直接从
 > [Releases](https://github.com/yangkaile123-del/dsh-token-saver/releases) 下载 tar 包解压到
@@ -128,12 +132,13 @@ token_saver status
 | op | 作用 |
 |---|---|
 | `status` | 本会话 + 累计省下的字数/token、当前阈值、存档目录 |
+| `sessions` | 列出每个会话各自的节省（标题 / 会话号 / 压缩次数 / 省字 / token），最近的在前 |
 | `on` / `off` | 立即开关压缩，无需重启 |
 | `preview` | `text=` 给一段原文，或 `path=` 给本地文件，只看压缩前后对比，不动上下文 |
 | `logs` | 列归档文件（最近的在前，带字数） |
 | `show` | `path=` 归档文件名，`from=` 起始行，`lines=` 读多少行（默认 1 / 120，上限 400） |
 | `grep` | `path=` 归档文件名，`pattern=` 正则或关键词，`before=`/`after=` 上下文（默认 2/2），`limit=` 最多几处 |
-| `reset` | 清零会话统计（累计统计保留） |
+| `reset` | 只清零**本会话**统计（其它会话与累计统计保留） |
 
 ```jsonc
 // 例：拿一份日志试压，不真的改上下文
@@ -150,13 +155,28 @@ token_saver status
 
 ---
 
+## 每个会话各自的节省
+
+统计按会话分开记账（session id + 标题），落盘在 `stats.json` 的 `sessions` 字段里，最多留 120 个：
+
+```
+token_saver op=sessions
+
+每个会话的总节省（共 3 个有记录，按最近活动排序）：
+ 1. 装插件（…a1b2c3d4） ← 本会话　压缩 2 次，省 59,516 字 ≈ 16,506 token（原文 68,478 字，省 87%）
+ 2. 写文案（…e5f6a7b8）　压缩 1 次，省 29,758 字 ≈ 8,253 token（原文 34,239 字，省 87%）
+累计（自 2026-11-28）：省 89,274 字 ≈ 24,759 token
+```
+
 ## 输入框小条
 
 `conversation.input.dock` 槽位里注册了 `dsh-token-saver:pill`（order 28），显示内容：
 
 ```
-累计 原文 142.3k → 38.2k 字 · 省 73%
+本会话 原文 64.1k → 4.4k 字 · 省 93% ｜累计 142.3k
 ```
+
+前半段是**当前这个对话**自己的总节省，横线后面是这台机器上所有会话的累计。悬停能看到本会话压缩次数、token 估算、回捞的错误行数；会话标题也会带出来。想逐条看每个会话，`token_saver op=sessions`。
 
 - 每 2 秒轮询 `/api/token-saver/state`
 - 点一下 = `POST /api/token-saver/switch` 开关压缩；关闭后变灰显示「token-saver 已关」

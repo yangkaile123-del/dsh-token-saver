@@ -1,5 +1,27 @@
 # Changelog
 
+## v0.3.0 — 2026-11-28
+
+每个会话省了多少，现在分开算、分开展示。
+
+### 新增
+
+- **按会话记账**：钩子里从 `exec.agent.session.id` 取会话身份（顺带带上会话标题），
+  每个会话一份统计，落盘到 `stats.json` 的 `sessions` 字段（最多 120 个）。
+  以前只有一个「本会话」桶，重启或换对话就混在一起，也看不出哪个对话真的省了。
+- **`token_saver op=sessions`**：按最近活动排序列出每个会话的压缩次数、省字、token 与比例，
+  当前会话带 `← 本会话` 标记。
+- **小条双口径**：`本会话 原文 64.1k → 4.4k 字 · 省 93% ｜累计 142.3k`；
+  悬停显示本会话次数、token、回捞错误行数与会话标题。
+- **`reset` 只清本会话**，其它会话与累计统计保留。
+- 包本身就是 bundle（`dsh.bundle.patch`），装进 `dsh.profile.bundles` 后出现在「已安装的插件」列表里，可开关、可卸载；同时要写进 profile 的 `dependencies`，否则 `installed` 为 `false`，设置页不会显示。
+
+### 兼容
+
+- 旧的 `stats.json` 没有 `sessions` 字段也能读；缺失时从零开始记，`lifetime` 不动。
+- `/api/token-saver/state` 增加 `sessionId / sessionLabel / sessionTitle / sessionCount`。
+
+
 ## v0.2.0 — 2026-11-28
 
 被省略的中段里有什么，现在不用重跑命令也能知道。
