@@ -40,7 +40,8 @@
     "lib",
     "cordis.patch.yml",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "docs"
   ],
   "scripts": {
     "check": "node --check index.js && node --check client.js && node --check lib/compact.mjs",
