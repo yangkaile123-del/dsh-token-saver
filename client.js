@@ -45,6 +45,41 @@
           fontVariantNumeric: "tabular-nums"
         };
         var MUTED_STYLE = { opacity: 0.7 };
+        // 点开后的明细面板：深底浮层，钉在小条正上方，不改变输入框高度
+        var PANEL_STYLE = {
+          position: "absolute",
+          bottom: "calc(100% + 6px)",
+          left: "50%",
+          transform: "translateX(-50%)",
+          width: "min(92vw, 430px)",
+          padding: "8px 10px",
+          borderRadius: "8px",
+          border: "1px solid rgba(100, 116, 139, 0.45)",
+          background: "rgba(30, 41, 59, 0.96)",
+          color: "#e2e8f0",
+          boxShadow: "0 10px 26px rgba(0, 0, 0, 0.38)",
+          fontSize: "11px",
+          lineHeight: "16px",
+          zIndex: 60,
+          cursor: "default",
+          userSelect: "text"
+        };
+        var ROW_STYLE = {
+          display: "flex",
+          alignItems: "baseline",
+          gap: "6px",
+          padding: "2px 0",
+          whiteSpace: "nowrap",
+          overflow: "hidden"
+        };
+        var ROW_NAME_STYLE = {
+          flex: "1 1 auto",
+          minWidth: "0",
+          overflow: "hidden",
+          textOverflow: "ellipsis"
+        };
+        var HINT_STYLE = { marginTop: "6px", fontSize: "10px", opacity: 0.55 };
+        var HOLD_MS = 550;
 
         var BRIDGE_PATH = "api/token-saver";
 
@@ -104,6 +139,12 @@
           var flashHook = react.useState(0);
           var flashAt = flashHook[0];
           var setFlashAt = flashHook[1];
+          var openHook = react.useState(false);
+          var open = openHook[0];
+          var setOpen = openHook[1];
+          var boxRef = react.useRef(null);
+          var pressTimer = react.useRef(0);
+          var longPressed = react.useRef(false);
           var lastSaved = react.useRef(-1);
 
           react.useEffect(function () {
@@ -154,6 +195,44 @@
               setBridgeError(String((err && err.message) || err));
             }).then(function () { setPending(false); });
           }
+
+          // 点击 = 看明细；长按（550ms）= 开关。长按后那次 click 要吃掉，否则会顺手把面板翻出来。
+          function onPressStart(event) {
+            if (event && typeof event.button === "number" && event.button !== 0) return;
+            longPressed.current = false;
+            clearTimeout(pressTimer.current);
+            pressTimer.current = setTimeout(function () {
+              longPressed.current = true;
+              onToggle();
+            }, HOLD_MS);
+          }
+
+          function onPressEnd() {
+            clearTimeout(pressTimer.current);
+          }
+
+          function onClickPill() {
+            if (longPressed.current) {
+              longPressed.current = false;
+              return;
+            }
+            setOpen(function (value) { return !value; });
+          }
+
+          react.useEffect(function () {
+            if (!open) return undefined;
+            function onDocDown(event) {
+              var box = boxRef.current;
+              if (box && event.target instanceof Node && box.contains(event.target)) return;
+              setOpen(false);
+            }
+            document.addEventListener("pointerdown", onDocDown, true);
+            return function () { document.removeEventListener("pointerdown", onDocDown, true); };
+          }, [open]);
+
+          react.useEffect(function () {
+            return function () { clearTimeout(pressTimer.current); };
+          }, []);
 
           var enabled = runtime ? runtime.enabled !== false : true;
           // 口径：本会话用当前会话的数字，累计用 lifetime
@@ -229,19 +308,59 @@
               "；累计 " + lifeCompressed + " 次，省 " + lifeSaved + " 字 ≈ " + lifeTokens + " token，共 " +
               sessionCount + " 个会话有记录" +
               (errorLines > 0 ? "；回捞错误行 " + errorLines + " 条" : "") +
-              "。点击关闭压缩。"
-            : "token-saver 已关闭。点击开启。";
+              "。点击看明细，长按开关。"
+            : "token-saver 已关闭。点击看明细，长按开启。";
+
+          var rows = (runtime && Array.isArray(runtime.sessions) ? runtime.sessions : []).map(function (rec) {
+            var raw = Number(rec.rawChars) || 0;
+            var out = Number(rec.outChars) || 0;
+            var saved = Number(rec.savedChars) || 0;
+            var pct = raw > 0 ? Math.round((saved / raw) * 100) : 0;
+            var name = rec.title || rec.label || String(rec.id || "");
+            var mine = rec.id === (runtime && runtime.sessionId);
+            return react.createElement(
+              "div",
+              { key: String(rec.id || name), style: ROW_STYLE },
+              react.createElement("span", { style: Object.assign({}, ROW_NAME_STYLE, mine ? { fontWeight: 600 } : MUTED_STYLE) }, (mine ? "▸ " : "") + name),
+              react.createElement("span", { style: NUM_STYLE }, fmt(saved) + " 字"),
+              react.createElement("span", { style: MUTED_STYLE }, pct + "%"),
+              react.createElement("span", { style: MUTED_STYLE }, rec.compressed + " 次")
+            );
+          });
+
+          var panel = open
+            ? react.createElement(
+                "div",
+                { style: PANEL_STYLE, "data-panel": "dsh-token-saver" },
+                react.createElement(
+                  "div",
+                  { style: { display: "flex", justifyContent: "space-between", gap: "8px", marginBottom: "4px" } },
+                  react.createElement("span", { style: { fontWeight: 600 } }, "累计省 " + fmt(lifeSaved) + " 字 ≈ " + fmt(lifeTokens) + " token"),
+                  react.createElement("span", { style: MUTED_STYLE }, sessionCount + " 个会话")
+                ),
+                rows.length > 0
+                  ? rows
+                  : react.createElement("div", { style: MUTED_STYLE }, "还没有压缩记录。跑一条长命令就有了。"),
+                react.createElement("div", { style: HINT_STYLE }, enabled ? "长按开关 → 关闭压缩" : "长按开关 → 开启压缩")
+              )
+            : null;
 
           return react.createElement(
             "div",
             {
-              style: { display: "flex", justifyContent: "center", width: "100%" },
+              ref: boxRef,
+              style: { position: "relative", display: "flex", justifyContent: "center", width: "100%" },
             },
+            panel,
             react.createElement(
               "div",
               {
                 style: pillStyle,
-                onClick: onToggle,
+                onClick: onClickPill,
+                onPointerDown: onPressStart,
+                onPointerUp: onPressEnd,
+                onPointerCancel: onPressEnd,
+                onPointerLeave: onPressEnd,
                 title: title,
                 "data-plugin": "dsh-token-saver",
                 "data-state": enabled ? "on" : "off"

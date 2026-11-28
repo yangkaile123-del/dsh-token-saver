@@ -16,7 +16,7 @@ import { compact, compactHtml, estimateTokens } from './lib/compact.mjs'
 export const name = 'dsh-token-saver'
 export const inject = ['tools']
 
-const VERSION = '0.3.0'
+const VERSION = '0.3.1'
 
 const DEFAULTS = {
   enabled: true,
@@ -304,6 +304,9 @@ export function apply(ctx, config = {}) {
     try {
       if (!enabled) return next()
       const tool = String(exec?.name ?? exec?.toolName ?? '')
+      // 先绑会话：即使这个工具被跳过（read / edit / token_saver 本身），
+      // 小条和 status 也该知道「现在在哪个会话」，否则重启后要等第一次压缩才认人。
+      const rec = bindSession(exec)
       const isHtml = cfg.htmlTools.includes(tool)
       if (!tool || HARD_SKIP.has(tool) || (!cfg.tools.includes(tool) && !isHtml)) return next()
 
@@ -311,7 +314,6 @@ export function apply(ctx, config = {}) {
       if (!Array.isArray(blocks) || blocks.length === 0) return next()
 
       // 按会话分开记账：小条显示的就是「本会话」的总节省
-      const rec = bindSession(exec)
       rec.calls++
       rec.lastTool = tool
       rec.lastAt = Date.now()
@@ -633,6 +635,22 @@ export function apply(ctx, config = {}) {
     nearDupLines: session.nearDupLines,
     lastTool: session.lastTool,
     lastAt: session.lastAt,
+    // 小条点开后的明细：只带最近有压缩记录的会话，够看、够小（8 条）
+    sessions: [...sessions.entries()]
+      .filter(([, rec]) => rec.compressed > 0)
+      .sort((a, b) => (b[1].lastAt || 0) - (a[1].lastAt || 0))
+      .slice(0, 8)
+      .map(([sid, rec]) => ({
+        id: sid,
+        label: sessionLabel(sid),
+        title: rec.title ?? null,
+        compressed: rec.compressed,
+        rawChars: rec.rawChars,
+        outChars: rec.outChars,
+        savedChars: rec.savedChars,
+        savedTokens: rec.savedTokens,
+        lastAt: rec.lastAt,
+      })),
     lifetime: {
       compressed: lifetime.compressed,
       rawChars: lifetime.rawChars,
