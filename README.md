@@ -35,7 +35,7 @@ profile 的 `package.json` 里两处都要写：
 `dependencies` 里的路径指向你 clone 的位置（放在别处就写那个路径），它决定插件管理器认不认（设置页的「已安装的插件」）；`bundles` 决定它插不插进引擎；
 只写 `bundles` 会出现 `installed: false`。最后 **重启引擎**（设置 → 重启引擎）。
 
-装不上/没网看 [深入说明](docs/深入说明.md#安装)，还有「手写补丁条目」的老办法。
+装不上/没网看 [深入说明](docs/details.md#安装)，还有「手写补丁条目」的老办法。
 
 ---
 
@@ -64,7 +64,7 @@ token_saver show path=20261128-160532-558-bash.log from=200 lines=80
 
 ## 常用调法
 
-写进 profile 补丁的 `config:` 里（默认值见 [深入说明](docs/深入说明.md#配置)）：
+写进 profile 补丁的 `config:` 里（默认值见 [深入说明](docs/details.md#配置)）：
 
 | 想要 | 配置 |
 |---|---|
@@ -89,6 +89,6 @@ token_saver show path=20261128-160532-558-bash.log from=200 lines=80
 - token 数是**估算**（CJK 1 字 ≈ 1 token，其它 3.6 字 ≈ 1 token），真实计费以模型 tokenizer 为准
 - 宿主代码改动不热重载，改一次重启一次；小条改动要刷一次页面
 
-更多细节（压缩管道、全部配置、放行规则、文件位置、开发）：[docs/深入说明.md](docs/深入说明.md)
+更多细节（压缩管道、全部配置、放行规则、文件位置、开发）：[docs/details.md](docs/details.md)
 
 MIT © 2026 yangkaile123-del
