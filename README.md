@@ -4,7 +4,10 @@
 
 > **手机版 DSH（DSH Mobile / Android）插件**：在工具输出进入上下文之前把它压小，全文存盘随时可查。
 
-![输入框上方的小条](docs/assets/pill.jpg)
+![输入框上方的小条](https://gcore.jsdelivr.net/gh/yangkaile123-del/dsh-token-saver@main/docs/assets/pill.jpg)
+
+<sub>图在 `docs/assets/pill.jpg`；国内直连 GitHub 的图片域名（`raw.githubusercontent.com`）常被墙，
+所以这里用 jsDelivr 的 gcore 节点渲染，仓库文件本身还在原位。</sub>
 
 本插件是为手机版 DSH 写的、在 DSH Mobile 上实测可用（引擎跑在手机本地，bionic / Node 24）。
 压缩钩子本身与平台无关，桌面版 DSH 只要提供 `conversation.input.dock` 槽位，小条也能用（未实测）。
