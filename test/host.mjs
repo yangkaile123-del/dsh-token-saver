@@ -142,4 +142,55 @@ assert.ok(previewed.report.includes('只读了前'), 'preview 没限长：' + pr
 const escape = await state.tool.execute({ op: 'show', path: '../../etc/passwd' })
 assert.ok(escape.report.includes('只能是 archive'), '越界路径没被拦住：' + escape.report)
 
-console.log('PASS host: 钩子 / 开关持久化 / 会话淘汰 / 桥路由 / 限长读 / 路径越界')
+// 8) read 整篇读会被按行压缩，并明确说出省略了第几行
+await state.tool.execute({ op: 'on' }) // 上面桥测试把开关关了，这里打开
+const readLines = Array.from({ length: 600 }, (_, i) => `${i + 1}: const value${i + 1} = compute(${i + 1})`)
+const readText = readLines.join('\n')
+const readExec = {
+  name: 'read',
+  arguments: { file_path: '/tmp/big-source.js' },
+  agent: { session: { id: 'sess-read', header: { title: '读大文件' } } },
+}
+const readOut = await state.handler(readExec, { content: [{ type: 'text', text: readText }] }, next)
+assert.equal(readOut.kind, 'accept', 'read 大输出应该被压缩')
+assert.ok(readOut.content[0].text.length < readText.length / 2, 'read 没被压小')
+assert.ok(readOut.content[0].text.includes('第 61–560 行'), 'read 压缩要说出省略的行号：' + readOut.content[0].text.slice(0, 200))
+assert.ok(readOut.content[0].text.includes('offset=61'), 'read 压缩要给出回读提示')
+assert.ok(readOut.content[0].text.includes('1: const value1'), 'read 开头要保留')
+assert.ok(readOut.content[0].text.includes('600: const value600'), 'read 结尾要保留')
+
+// 9) 指定 offset/limit 的 read 不能动（用户点名要那一段）
+const targeted = await state.handler(
+  { ...readExec, arguments: { file_path: '/tmp/big-source.js', offset: 300, limit: 50 } },
+  { content: [{ type: 'text', text: readText }] },
+  next,
+)
+assert.equal(targeted.kind, 'accept')
+assert.equal(targeted.content, undefined, '带 offset/limit 的 read 不该被压缩')
+
+// 10) 小 read 放行 + 出错结果放行
+const smallRead = await state.handler(
+  { ...readExec, arguments: { file_path: '/tmp/small.js' } },
+  { content: [{ type: 'text', text: '1: ok\n2: ok' }] },
+  next,
+)
+assert.equal(smallRead.content, undefined, '小 read 不该被压缩')
+const failedRead = await state.handler(
+  readExec,
+  { isError: true, content: [{ type: 'text', text: readText }] },
+  next,
+)
+assert.equal(failedRead.content, undefined, '失败的 read 不该被压缩')
+
+// 11) 结构化摘要会计数
+const csvText = ['id,status,ms']
+  .concat(Array.from({ length: 500 }, (_, i) => `${i + 1},${i % 3 ? 'ok' : 'error'},${(i * 13) % 400}`))
+  .join('\n')
+const csvOut = await state.handler(execOf('sess-A', '装插件'), { content: [{ type: 'text', text: csvText }] }, next)
+assert.equal(csvOut.kind, 'accept')
+assert.ok(csvOut.content[0].text.includes('结构：CSV'), 'CSV 摘要没进输出')
+const statusWithDigest = await state.tool.execute({ op: 'status' })
+assert.ok(/结构化摘要 \d+ 次/.test(statusWithDigest.report), 'status 没统计摘要次数')
+assert.ok(/read 压缩 \d+ 次/.test(statusWithDigest.report), 'status 没统计 read 压缩次数')
+
+console.log('PASS host: 钩子 / 开关持久化 / 会话淘汰 / 桥路由 / 限长读 / 路径越界 / read 压缩 / 结构化摘要')

@@ -72,6 +72,14 @@ git clone https://github.com/yangkaile123-del/dsh-token-saver node_modules/dsh-t
 | `nearDup` | `true` | 近似重复行折叠 |
 | `nearDupRun` | `5` | 连续多少行同骨架才折 |
 | `nearDupMinSaving` | `2000` | 近似重复总共省不到这个字数就不动手 |
+| `errorLineMax` | `300` | 回捞的单行最多留多少字（防止一行几万字的输出把错误区撑爆） |
+| `errorMaxChars` | `4000` | 回捞区块的总字数上限 |
+| `digest` | `true` | 结构化摘要：识别 JSON 数组 / JSONL / CSV / 表格，输出字段、行数、数值范围、取值分布 |
+| `digestMaxChars` | `900` | 摘要最多多少字 |
+| `readCompress` | `true` | `read` 的**整篇**读也按行压缩（带 offset/limit 的调用不动） |
+| `readMinChars` | `6000` | read 输出短于这个字数跳过 |
+| `readHeadLines` | `60` | read 保留开头多少行 |
+| `readTailLines` | `40` | read 保留结尾多少行 |
 | `htmlTools` | `["web_fetch"]` | 这些工具的输出先当 HTML 剥标签再压（`[]` 关闭） |
 
 ## 工具 `token_saver`
@@ -102,20 +110,42 @@ git clone https://github.com/yangkaile123-del/dsh-token-saver node_modules/dsh-t
 4. **连续完全重复行折叠**成一行，标 `↳ 上一行重复 N 次`
 5. **近似重复行折叠** —— 连续 ≥5 行「骨架」相同（时间戳、id、耗时、UUID、hex 换成占位符后一样），
    折成「首行 + `↳ 同上 N 行（骨架相同：…）` + 末行」，总省 ≥2000 字才动手
-6. **错误行回捞** —— 省略之前先把中段里的 `ERROR / FATAL / exception / traceback / panic / timeout /
-   ENOENT / ECONNREFUSED …` 捞出来（每条带 3 行后文，上限 40 行）
-7. **中段省略** —— 超过 `headChars` + `tailChars` 的部分替换成
-   `… （中间省略 54972 字 / 509 行，全文见归档） …`
-8. 末尾追加 `[token-saver：原文 64,139 字 → ~/storages/token-saver/archive/....log]`
+6. **结构化摘要** —— 认出 JSON 数组 / JSONL / CSV / TSV / 对齐表格 / `key=value` 记录时，
+   在省略标记后面补一段「`ⓘ 结构：JSON 数组 · 1,200 条 · 5 个字段`」加每个字段的统计：
+   数值字段给范围与均值，低基数字段给取值分布（`ok×900、error×300`），
+   高基数字段给「N 种取值，例：…」。摘要最多吃掉省略量的 10%，否则不加。
+   表格类形状最多捞 3 行错误样本（取值分布里已经写明 `error×356`）；`key=value` 那种日志照常捞满。
+   `bash` 只留尾部导致 JSON 被截断时，会从第一个 `{` 到最后一个 `}` 包成数组救回来，摘要标「（片段）」。
+7. **错误行回捞** —— 省略之前先把中段里的 `ERROR / FATAL / exception / traceback / panic / timeout /
+   ENOENT / ECONNREFUSED …` 捞出来（每条带 3 行后文，上限 40 行；单行最多留 300 字，整块最多 4000 字）。
+   整行超过整块预算（4000 字）的算「数据」不算「日志行」，直接跳过——否则 `cat` 一份压缩过的 JSON，
+   里面一个 `error` 字样就能把几万字搬回正文。
+8. **中段省略** —— 超过 `headChars` + `tailChars` 的部分替换成
+   `… （中间省略 54972 字 / 509 行，全文见归档） …`；原文是单行数据（压缩过的 JSON）时改成
+   `… （中间省略 59,584 字（原文是单行数据，按记录边界切分），全文见归档） …`，
+   切点会挪到 `},{` 这种记录边界，不会切在字段中间。
+9. 末尾追加 `[token-saver：原文 64,139 字 → ~/storages/token-saver/archive/....log]`
 
 HTML / 网页结果（`htmlTools`）走另一条前处理：删 `<script>/<style>/<svg>/注释`，
 块级标签转换行，HTML 实体解码，再进上面这套文本管道。
+
+### read 的按行压缩
+
+`read` 不走进上面那套「按字数切」的管道，它有自己的一条：
+
+- 只处理**整篇读**（调用里没写 `offset`/`limit`）且输出 ≥ `readMinChars` 的；
+  指定了 `offset`/`limit` 说明是点名要那一段，一律不动。
+- 保留前 `readHeadLines` 行与后 `readTailLines` 行，中间替换成
+  `… （中间省略 500 行，第 61–560 行） …`，并附一行
+  `[token-saver：read 共 600 行，第 61–560 行 未展示。要看这段：read 同一路径 offset=61 limit=400]`
+- 原文照样落归档，尾注给出路径。
 
 ### 原样放行
 
 - 命中 `diff --git`、`@@ -1,3 +1,3 @@`、`Index: xxx` 这类补丁内容
 - PEM 私钥 / 证书块
-- `read`、`write`、`edit`、`apply_patch`、`present`、`glob`、`grep`、`token_saver` 自己的输出
+- `write`、`edit`、`apply_patch`、`present`、`glob`、`grep`、`token_saver` 自己的输出
+- `read` 的出错结果、指定了 `offset`/`limit` 的 read
 
 判定逻辑在 `lib/compact.mjs`，纯函数，无副作用；`npm test` 拿它做冒烟。
 

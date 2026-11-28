@@ -155,6 +155,61 @@ assert.ok(estimateTokens('hello world') > 0)
 assert.ok(estimateTokens('中文中文中文') >= 6)
 
 /* ------------------------------------------------------------------ */
+/* 7. 结构化摘要：JSON 数组 / CSv / 单行巨长错误区                        */
+/* ------------------------------------------------------------------ */
+const digestRows = []
+for (let i = 1; i <= 1200; i++) {
+  digestRows.push({ id: i, status: i % 4 === 0 ? 'error' : 'ok', latency_ms: (i * 37) % 900, name: `u${i}` })
+}
+const digestJson = JSON.stringify(digestRows)
+const digestOut = compact(digestJson, {})
+assert.ok(digestOut.digest.includes('JSON 数组'), 'JSON 数组应被识别出结构')
+assert.ok(digestOut.digest.includes('1,200 条'), '摘要应包含行数')
+assert.ok(/status：2 种取值（ok×900、error×300）/.test(digestOut.digest), '低基数字段应给出取值分布')
+assert.ok(digestOut.text.includes('结构：'), '摘要应出现在压缩结果里')
+assert.ok(digestOut.savedChars > 60000, `带摘要后仍应有大额收益，实际 ${digestOut.savedChars}`)
+
+const digestCsv = ['id,status,ms'].concat(digestRows.map((r) => `${r.id},${r.status},${r.latency_ms}`)).join('\n')
+const csvOut = compact(digestCsv, {})
+assert.ok(csvOut.digest.includes('CSV'), 'CSV 应被识别出结构')
+assert.ok(csvOut.digest.includes('3 列'), 'CSV 摘要应包含列数')
+
+// 单行巨长的报错行不能把「错误行回捞」撑爆
+const oneLineBomb = JSON.stringify(
+  Array.from({ length: 900 }, (_, i) => ({ id: i, status: i % 2 ? 'error' : 'ok', msg: 'x'.repeat(40) })),
+)
+const bombOut = compact(oneLineBomb, {})
+assert.ok(bombOut.text.length < oneLineBomb.length, '单行巨长输出必须被压缩')
+assert.ok(bombOut.savedChars > 40000, `单行巨长也要有收益，实际 ${bombOut.savedChars}`)
+assert.equal(bombOut.errorLines, 0, '单行数据里的 error 字样不应被当成日志错误行捞回来')
+
+/* ------------------------------------------------------------------ */
+/* 8. 被截断的 JSON 片段（bash 长输出只留尾部）/ 两列日志不能误判成表格    */
+/* ------------------------------------------------------------------ */
+// 只留尾部 → 开头的 `[` 和第一条记录都没了，摘要仍要认得出来
+const truncatedJson = digestJson.slice(-60000)
+const truncOut = compact(truncatedJson, {})
+assert.ok(truncOut.digest.includes('片段'), '截断的 JSON 也要能救回结构：' + JSON.stringify(truncOut.digest.slice(0, 60)))
+assert.ok(truncOut.digest.includes('个字段'), '截断片段也要给出字段')
+assert.ok(truncOut.text.includes('单行数据'), '单行数据的省略标记要说清是按记录边界切的')
+assert.ok(truncOut.text.includes('结构：'), '截断片段的摘要要进正文')
+assert.equal(truncOut.errorLines, 0, '截断片段不应触发错误行回捞')
+
+// `[15:04:59] INFO  worker-3 handled ...` 两列多空格，只是日志，不是对齐表格
+const twoColLog = Array.from(
+  { length: 400 },
+  (_, i) => `[15:${String(Math.floor(i / 60) % 60).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}] INFO  worker-${i % 4} handled request id=${100000 + i}`,
+).join('\n')
+const twoColOut = compact(twoColLog, {})
+assert.ok(!twoColOut.digest.includes('对齐表格'), '两列日志不能被认成对齐表格：' + JSON.stringify(twoColOut.digest.slice(0, 40)))
+
+// CSV 里的 status=error 只是取值，不该捞几十行回来
+const statusCsv = ['id,status,ms'].concat(digestRows.map((r) => `${r.id},${r.status},${r.latency_ms}`)).join('\n')
+const csvRescue = compact(statusCsv, {})
+const rescuedRows = (csvRescue.text.match(/^\s{2}\d+,(?:ok|error),\d+$/gm) ?? []).length
+assert.ok(rescuedRows <= 8, `表格类数据的错误行最多留几行样本，实际 ${rescuedRows}`)
+
+/* ------------------------------------------------------------------ */
 console.log('PASS')
 console.log(
   JSON.stringify(

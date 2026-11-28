@@ -299,7 +299,7 @@
           }, [open]);
 
           var enabled = runtime ? runtime.enabled !== false : true;
-          // 口径：本会话用当前会话的数字，累计用 lifetime
+          // 口径统一：主数字永远是「累计」，本会话只作为增量副标（两边不再各说一套）
           var life = runtime && runtime.lifetime ? runtime.lifetime : null;
           function num(obj, key) {
             if (!obj) return 0;
@@ -311,11 +311,14 @@
           var sesSaved = num(runtime, "savedChars");
           var sesTokens = num(runtime, "savedTokens");
           var sesCompressed = num(runtime, "compressed");
+          var lifeRaw = num(life, "rawChars");
+          var lifeOut = num(life, "outChars");
           var lifeSaved = num(life, "savedChars");
           var lifeTokens = num(life, "savedTokens");
           var lifeCompressed = num(life, "compressed");
           var errorLines = num(runtime, "errorLines");
-          var percent = sesRaw > 0 ? Math.round((1 - sesOut / sesRaw) * 100) : 0;
+          var percent = lifeRaw > 0 ? Math.round((1 - lifeOut / lifeRaw) * 100) : 0;
+          var sesPercent = sesRaw > 0 ? Math.round((1 - sesOut / sesRaw) * 100) : 0;
           var sessionTitle = runtime && runtime.sessionTitle ? String(runtime.sessionTitle) : "";
           var sessionCount = runtime ? Number(runtime.sessionCount) || 0 : 0;
 
@@ -334,26 +337,38 @@
 
           if (!enabled) {
             children.push(react.createElement("span", { key: "t", style: MUTED_STYLE }, "token-saver 已关"));
-          } else if (sesRaw > 0) {
+          } else if (lifeSaved > 0 && lifeRaw > 0) {
             children.push(
-              react.createElement("span", { key: "l", style: MUTED_STYLE }, "本会话 "),
+              react.createElement("span", { key: "l", style: MUTED_STYLE }, "累计 "),
               react.createElement("span", { key: "a", style: MUTED_STYLE }, "原文 "),
-              react.createElement("span", { key: "b", style: NUM_STYLE }, fmt(sesRaw)),
+              react.createElement("span", { key: "b", style: NUM_STYLE }, fmt(lifeRaw)),
               react.createElement("span", { key: "c", style: MUTED_STYLE }, " → "),
-              react.createElement("span", { key: "d", style: NUM_STYLE }, fmt(sesOut)),
+              react.createElement("span", { key: "d", style: NUM_STYLE }, fmt(lifeOut)),
               react.createElement("span", { key: "e", style: MUTED_STYLE }, " 字 · 省 "),
               react.createElement("span", { key: "f", style: NUM_STYLE }, percent + "%")
             );
-            if (lifeSaved > 0) {
+            if (sesSaved > 0) {
               children.push(
-                react.createElement("span", { key: "g", style: { color: "rgba(127, 127, 127, 0.55)" } }, " ｜累计 "),
-                react.createElement("span", { key: "h", style: { color: "rgba(120, 120, 120, 0.9)", fontVariantNumeric: "tabular-nums" } }, fmt(lifeSaved))
+                react.createElement("span", { key: "g", style: { color: "rgba(127, 127, 127, 0.55)" } }, " ｜本会话 +"),
+                react.createElement("span", { key: "h", style: { color: "rgba(120, 120, 120, 0.9)", fontVariantNumeric: "tabular-nums" } }, fmt(sesSaved))
               );
             }
           } else if (lifeSaved > 0) {
             children.push(
-              react.createElement("span", { key: "l", style: MUTED_STYLE }, "本会话暂无压缩 ｜ 累计省 "),
+              react.createElement("span", { key: "l", style: MUTED_STYLE }, "累计省 "),
               react.createElement("span", { key: "b", style: NUM_STYLE }, fmt(lifeSaved)),
+              react.createElement("span", { key: "c", style: MUTED_STYLE }, " 字")
+            );
+            if (sesSaved > 0) {
+              children.push(
+                react.createElement("span", { key: "g", style: { color: "rgba(127, 127, 127, 0.55)" } }, " ｜本会话 +"),
+                react.createElement("span", { key: "h", style: { color: "rgba(120, 120, 120, 0.9)", fontVariantNumeric: "tabular-nums" } }, fmt(sesSaved))
+              );
+            }
+          } else if (sesSaved > 0) {
+            children.push(
+              react.createElement("span", { key: "l", style: MUTED_STYLE }, "本会话 省 "),
+              react.createElement("span", { key: "b", style: NUM_STYLE }, fmt(sesSaved)),
               react.createElement("span", { key: "c", style: MUTED_STYLE }, " 字")
             );
           } else {
@@ -366,12 +381,13 @@
 
           var title = enabled
             ? "token-saver v" + (runtime ? runtime.version : "") +
-              "：本会话压缩 " + sesCompressed + " 次，省 " + sesSaved + " 字 ≈ " + sesTokens +
-              " token（原文 " + sesRaw + " → " + sesOut + " 字，省 " + percent + "%）" +
+              "：累计压缩 " + lifeCompressed + " 次，省 " + lifeSaved + " 字 ≈ " + lifeTokens +
+              " token（原文 " + lifeRaw + " → " + lifeOut + " 字，省 " + percent + "%），共 " +
+              sessionCount + " 个会话" +
+              "；本会话压缩 " + sesCompressed + " 次，省 " + sesSaved + " 字 ≈ " + sesTokens +
+              " token（省 " + sesPercent + "%）" +
               (sessionTitle ? "，会话「" + sessionTitle + "」" : "") +
-              "；累计 " + lifeCompressed + " 次，省 " + lifeSaved + " 字 ≈ " + lifeTokens + " token，共 " +
-              sessionCount + " 个会话有记录" +
-              (errorLines > 0 ? "；回捞错误行 " + errorLines + " 条" : "") +
+              (errorLines > 0 ? "；本会话回捞错误行 " + errorLines + " 条" : "") +
               "。点开看明细，右侧小开关切换。"
             : "token-saver 已关闭。点开看明细，右侧小开关开启。";
 
@@ -400,7 +416,7 @@
                   "div",
                   { style: { display: "flex", justifyContent: "space-between", gap: "8px", marginBottom: "4px" } },
                   react.createElement("span", { style: { fontWeight: 600 } }, "累计省 " + fmt(lifeSaved) + " 字 ≈ " + fmt(lifeTokens) + " token"),
-                  react.createElement("span", { style: MUTED_STYLE }, sessionCount + " 个会话")
+                  react.createElement("span", { style: MUTED_STYLE }, sessionCount + " 个会话" + (sesSaved > 0 ? " · 本会话 +" + fmt(sesSaved) : ""))
                 ),
                 rows.length > 0
                   ? rows

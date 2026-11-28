@@ -16,7 +16,7 @@ import { compact, compactHtml, estimateTokens } from './lib/compact.mjs'
 export const name = 'dsh-token-saver'
 export const inject = ['tools']
 
-const VERSION = '0.3.4'
+const VERSION = '0.3.6'
 
 const DEFAULTS = {
   enabled: true,
@@ -32,6 +32,16 @@ const DEFAULTS = {
   keepErrors: true,
   errorContext: 3,
   errorMaxLines: 40,
+  errorLineMax: 300,
+  errorMaxChars: 4000,
+  // 结构化摘要：JSON 数组 / JSONL / CSV / 表格，先抽形状再截断
+  digest: true,
+  digestMaxChars: 900,
+  // read 的整篇读也压：只说省略了第几行，并教模型用 offset 读回来
+  readCompress: true,
+  readMinChars: 6000,
+  readHeadLines: 60,
+  readTailLines: 40,
   // 近似重复行折叠（骨架相同即算重复）
   nearDup: true,
   nearDupRun: 5,
@@ -40,7 +50,6 @@ const DEFAULTS = {
 
 /** 这些工具的输出是「给模型精确读的」，压缩只会坏事。 */
 const HARD_SKIP = new Set([
-  'read',
   'write',
   'edit',
   'apply_patch',
@@ -82,6 +91,12 @@ export function apply(ctx, config = {}) {
     'errorMaxLines',
     'nearDupRun',
     'nearDupMinSaving',
+    'errorLineMax',
+    'errorMaxChars',
+    'digestMaxChars',
+    'readMinChars',
+    'readHeadLines',
+    'readTailLines',
   ]) {
     const value = Number(cfg[key])
     cfg[key] = Number.isFinite(value) && value >= 0 ? Math.floor(value) : DEFAULTS[key]
@@ -89,6 +104,8 @@ export function apply(ctx, config = {}) {
   cfg.archive = cfg.archive !== false
   cfg.keepErrors = cfg.keepErrors !== false
   cfg.nearDup = cfg.nearDup !== false
+  cfg.digest = cfg.digest !== false
+  cfg.readCompress = cfg.readCompress !== false
 
   const home = process.env.DSH_HOME || join(homedir(), '.dsh')
   const root = join(home, 'storages', 'token-saver')
@@ -105,6 +122,8 @@ export function apply(ctx, config = {}) {
     archived: 0,
     errorLines: 0,
     nearDupLines: 0,
+    digests: 0,
+    readCompressed: 0,
     lastTool: null,
     lastAt: null,
     firstAt: null,
@@ -288,6 +307,61 @@ export function apply(ctx, config = {}) {
     timer?.unref?.()
   }
 
+  /**
+   * 记一笔节省：会话与累计在同一处维护，避免两套统计漂移。
+   * @returns {number} 省下的字数（<=0 表示不划算）
+   */
+  function bump(rec, rawText, outText, extra = {}) {
+    const saved = rawText.length - outText.length
+    if (saved <= 0) return 0
+    const tokensSaved = Math.max(0, estimateTokens(rawText) - estimateTokens(outText))
+    const fields = {
+      compressed: 1,
+      rawChars: rawText.length,
+      outChars: outText.length,
+      savedChars: saved,
+      savedTokens: tokensSaved,
+      errorLines: extra.errorLines ?? 0,
+      nearDupLines: extra.nearDupLines ?? 0,
+      digests: extra.digest ? 1 : 0,
+      readCompressed: extra.read ? 1 : 0,
+    }
+    for (const target of [rec, lifetime]) {
+      for (const [key, value] of Object.entries(fields)) target[key] = (target[key] ?? 0) + value
+    }
+    return saved
+  }
+
+  /** read 输出的按行省略：保住开头结构与结尾，并明确说出省略的是文件第几行。 */
+  function elideRead(text, cfg) {
+    const lines = text.split('\n')
+    const headN = Math.max(5, Math.floor(cfg.readHeadLines))
+    const tailN = Math.max(5, Math.floor(cfg.readTailLines))
+    if (lines.length <= headN + tailN + 40) return null
+    const lineNo = (line) => {
+      const m = /^\s*(\d+):/.exec(line ?? '')
+      return m ? Number(m[1]) : null
+    }
+    const head = lines.slice(0, headN)
+    const tail = lines.slice(lines.length - tailN)
+    const omitted = lines.length - headN - tailN
+    const from = lineNo(lines[headN])
+    const to = lineNo(lines[lines.length - tailN])
+    const where =
+      from != null && to != null ? `第 ${int(from)}–${int(Math.max(from, to - 1))} 行` : `中间 ${int(omitted)} 行`
+    const hint =
+      from != null && to != null
+        ? `要看这段：read 同一路径 offset=${int(from)} limit=${int(Math.min(400, Math.max(20, to - from)))}`
+        : ''
+    const marker = [
+      `\n\u2026 （中间省略 ${int(omitted)} 行，${where}） \u2026`,
+      `[token-saver：read 共 ${int(lines.length)} 行，${where} 未展示。${hint}]`,
+    ].join('\n')
+    const outText = [...head, marker, ...tail].join('\n')
+    if (text.length - outText.length < cfg.minGain) return null
+    return { text: outText, omitted, from, to, total: lines.length }
+  }
+
   const ready = (async () => {
     try {
       const raw = JSON.parse(await readFile(statsFile, 'utf8'))
@@ -301,6 +375,8 @@ export function apply(ctx, config = {}) {
         lifetime.outChars = Number(raw.lifetime.outChars) || 0
         lifetime.errorLines = Number(raw.lifetime.errorLines) || 0
         lifetime.nearDupLines = Number(raw.lifetime.nearDupLines) || 0
+        lifetime.digests = Number(raw.lifetime.digests) || 0
+        lifetime.readCompressed = Number(raw.lifetime.readCompressed) || 0
         // 旧版本可能只存了 savedChars；把 rawChars 反推回来，避免出现「省的比原文还多」
         if (lifetime.rawChars < lifetime.savedChars) {
           lifetime.rawChars = lifetime.savedChars + lifetime.outChars
@@ -314,7 +390,7 @@ export function apply(ctx, config = {}) {
         for (const [sid, value] of Object.entries(raw.sessions)) {
           if (!value || typeof value !== 'object') continue
           const rec = blankStats()
-          for (const key of ['calls', 'compressed', 'rawChars', 'outChars', 'savedChars', 'savedTokens', 'archived', 'errorLines', 'nearDupLines']) {
+          for (const key of ['calls', 'compressed', 'rawChars', 'outChars', 'savedChars', 'savedTokens', 'archived', 'errorLines', 'nearDupLines', 'digests', 'readCompressed']) {
             rec[key] = Number(value[key]) || 0
           }
           if (rec.rawChars < rec.savedChars) rec.rawChars = rec.savedChars + rec.outChars
@@ -325,6 +401,27 @@ export function apply(ctx, config = {}) {
           sessions.set(String(sid), rec)
         }
         trimSessions()
+      }
+      // 口径统一：累计不该比「各会话之和」还小（旧版本只累加了部分字段时会这样）。
+      // 出现这种情况就以会话求和为准，让「本会话」和「累计」对得上。
+      let sumRaw = 0
+      let sumOut = 0
+      let sumSaved = 0
+      let sumTokens = 0
+      let sumCompressed = 0
+      for (const rec of sessions.values()) {
+        sumRaw += rec.rawChars
+        sumOut += rec.outChars
+        sumSaved += rec.savedChars
+        sumTokens += rec.savedTokens
+        sumCompressed += rec.compressed
+      }
+      if (sumSaved > lifetime.savedChars || sumCompressed > lifetime.compressed) {
+        lifetime.rawChars = Math.max(lifetime.rawChars, sumRaw)
+        lifetime.outChars = Math.max(lifetime.outChars, sumOut)
+        lifetime.savedChars = Math.max(lifetime.savedChars, sumSaved)
+        lifetime.savedTokens = Math.max(lifetime.savedTokens, sumTokens)
+        lifetime.compressed = Math.max(lifetime.compressed, sumCompressed)
       }
     } catch {}
     if (!lifetime.since) {
@@ -344,7 +441,9 @@ export function apply(ctx, config = {}) {
       const rec = bindSession(exec)
       if (!enabled) return next()
       const isHtml = cfg.htmlTools.includes(tool)
-      if (!tool || HARD_SKIP.has(tool) || (!cfg.tools.includes(tool) && !isHtml)) return next()
+      const isRead = tool === 'read'
+      if (!tool || HARD_SKIP.has(tool)) return next()
+      if (!cfg.tools.includes(tool) && !isHtml && !(isRead && cfg.readCompress)) return next()
 
       const blocks = result?.content
       if (!Array.isArray(blocks) || blocks.length === 0) return next()
@@ -355,6 +454,26 @@ export function apply(ctx, config = {}) {
       rec.lastAt = Date.now()
       if (!rec.firstAt) rec.firstAt = rec.lastAt
       persist()
+
+      // ---- read：只有「整篇读」才压。指定了 offset/limit 说明是点名要那一段，不能动 ----
+      if (isRead) {
+        if (result?.isError) return next()
+        const args = exec?.arguments ?? {}
+        if (Number(args.offset) > 0 || Number(args.limit) > 0) return next()
+        const text = blocks.find((b) => b?.type === 'text' && typeof b.text === 'string')?.text
+        if (typeof text !== 'string' || text.length < cfg.readMinChars) return next()
+        const out = elideRead(text, cfg)
+        if (!out) return next()
+        let body = out.text
+        if (cfg.archive) {
+          const slug = String(args.file_path ?? 'file').replace(/[^\w.\-\u4e00-\u9fa5]+/g, '_').replace(/^_+|_+$/g, '').slice(-40) || 'file'
+          const file = await saveArchive(`read-${slug}`, text)
+          if (file) body += `\n[全文：${file.replace(home, '~')}]`
+        }
+        if (bump(rec, text, body, { read: true }) <= 0) return next()
+        persist()
+        return { kind: 'accept', content: [{ type: 'text', text: body }] }
+      }
 
       const replaced = []
       let touched = false
@@ -382,31 +501,18 @@ export function apply(ctx, config = {}) {
           text += `\n[token-saver：去噪 ${int(block.text.length)} → ${int(text.length)} 字]`
         }
 
-        const saved = block.text.length - text.length
-        if (saved <= 0) {
+        if (text.length >= block.text.length) {
           replaced.push(block)
           continue
         }
 
         replaced.push({ type: 'text', text })
         touched = true
-        const tokensBefore = estimateTokens(block.text)
-        const tokensAfter = estimateTokens(text)
-        const tokensSaved = Math.max(0, tokensBefore - tokensAfter)
-        rec.compressed++
-        rec.rawChars += block.text.length
-        rec.outChars += text.length
-        rec.savedChars += saved
-        rec.savedTokens += tokensSaved
-        rec.errorLines += out.errorLines ?? 0
-        rec.nearDupLines += out.stats?.nearDupLines ?? 0
-        lifetime.compressed++
-        lifetime.rawChars += block.text.length
-        lifetime.outChars += text.length
-        lifetime.savedChars += saved
-        lifetime.savedTokens += tokensSaved
-        lifetime.errorLines += out.errorLines ?? 0
-        lifetime.nearDupLines += out.stats?.nearDupLines ?? 0
+        bump(rec, block.text, text, {
+          errorLines: out.errorLines ?? 0,
+          nearDupLines: out.stats?.nearDupLines ?? 0,
+          digest: !!out.digest,
+        })
       }
 
       if (!touched) return next()
@@ -559,6 +665,7 @@ export function apply(ctx, config = {}) {
               ? `未压缩：命中保护规则（${out.skipped}）`
               : `去噪：ANSI ${int(out.stats.ansiChars)} 字 / 空行 ${int(out.stats.blankLines)} 行 / 完全重复 ${int(out.stats.dupLines)} 行 / 近似重复 ${int(out.stats.nearDupLines)} 行`,
             out.errorLines > 0 ? `错误行回捞：${int(out.errorLines)} 条（原本会被中段省略吃掉）` : '错误行回捞：本次无命中',
+            out.digest ? `结构化摘要：\n${out.digest}` : '结构化摘要：本次没识别出表格类结构',
             out.truncated ? `中段省略：${int(out.removedChars)} 字 / ${int(out.removedLines)} 行` : '中段未省略',
             '---- 压缩后开头 ----',
             sample,
@@ -658,10 +765,12 @@ export function apply(ctx, config = {}) {
             `token-saver v${VERSION}　状态：${enabled ? '开' : '关'}`,
             `生效工具：${cfg.tools.join('、')}（≥${int(cfg.minChars)} 字才处理，收益 ≥${int(cfg.minGain)} 字才替换）`,
             `HTML 工具：${cfg.htmlTools.length ? cfg.htmlTools.join('、') : '无'}（剥标签 + 文本压缩）`,
-            `错误行回捞：${cfg.keepErrors ? `开（每条带 ${int(cfg.errorContext)} 行后文，上限 ${int(cfg.errorMaxLines)} 行）` : '关'}`,
+            `read 整篇读：${cfg.readCompress ? `开（≥${int(cfg.readMinChars)} 字，留前 ${int(cfg.readHeadLines)} / 后 ${int(cfg.readTailLines)} 行，并给出 offset 回读提示）` : '关'}`,
+            `错误行回捞：${cfg.keepErrors ? `开（每条带 ${int(cfg.errorContext)} 行后文，上限 ${int(cfg.errorMaxLines)} 行 / ${int(cfg.errorMaxChars)} 字）` : '关'}`,
+            `结构化摘要：${cfg.digest ? `开（JSON 数组 / JSONL / CSV / 表格：字段、行数、数值范围、取值分布，上限 ${int(cfg.digestMaxChars)} 字）` : '关'}`,
             `近似重复折叠：${cfg.nearDup ? `开（连续 ≥${int(cfg.nearDupRun)} 行同骨架，总省 ≥${int(cfg.nearDupMinSaving)} 字才动手）` : '关'}`,
             `本会话（${sessionLabel(currentSid)}${session.title ? ` · ${session.title}` : ''}）：处理 ${int(session.calls)} 次，压缩 ${int(session.compressed)} 次，省 ${int(session.savedChars)} 字 ≈ ${int(session.savedTokens)} token`,
-            `　其中回捞错误行 ${int(session.errorLines)} 条，折叠近似重复行 ${int(session.nearDupLines)} 行`,
+            `　原文 ${int(session.rawChars)} → ${int(session.outChars)} 字（省 ${pct(session.rawChars, session.outChars)}）；回捞错误行 ${int(session.errorLines)} 条、折叠近似重复 ${int(session.nearDupLines)} 行、结构化摘要 ${int(session.digests)} 次、read 压缩 ${int(session.readCompressed)} 次`,
             `累计（自 ${since}，${int([...sessions.values()].filter((rec) => rec.compressed > 0).length)} 个会话）：压缩 ${int(lifetime.compressed)} 次，省 ${int(lifetime.savedChars)} 字 ≈ ${int(lifetime.savedTokens)} token`,
             `轮询：本进程已响应 ${int(stateHits)} 次（10 秒没用户操作就该停住）`,
             '每个会话各省多少：token_saver op=sessions',
@@ -681,6 +790,8 @@ export function apply(ctx, config = {}) {
     htmlTools: cfg.htmlTools,
     keepErrors: cfg.keepErrors,
     nearDup: cfg.nearDup,
+    digest: cfg.digest,
+    readCompress: cfg.readCompress,
     minChars: cfg.minChars,
     minGain: cfg.minGain,
     stateHits,
@@ -697,6 +808,8 @@ export function apply(ctx, config = {}) {
     archived: session.archived,
     errorLines: session.errorLines,
     nearDupLines: session.nearDupLines,
+    digests: session.digests,
+    readCompressed: session.readCompressed,
     lastTool: session.lastTool,
     lastAt: session.lastAt,
     // 小条点开后的明细：只带最近有压缩记录的会话，够看、够小（8 条）
@@ -723,6 +836,8 @@ export function apply(ctx, config = {}) {
       savedTokens: lifetime.savedTokens,
       errorLines: lifetime.errorLines,
       nearDupLines: lifetime.nearDupLines,
+      digests: lifetime.digests,
+      readCompressed: lifetime.readCompressed,
       since: lifetime.since,
     },
   })

@@ -8,6 +8,9 @@
 
 900 行构建日志：**64,000 字 → 4,400 字**，省 93%。中段里的报错会单独捞回来，diff / 私钥原样放行。
 
+长表格类输出（JSON 数组 / CSV / 对齐表格）不只切中段，还会先抽一份结构摘要：多少条、哪些字段、
+数值范围、低基数字段的取值分布。`read` 的整篇读也压——写明省略了第几行，并给出 `offset=` 回读提示。
+
 ## 安装
 
 ```sh
@@ -28,10 +31,10 @@ profile 的 `package.json` 两处都要写（`dependencies` 决定「已安装�
 
 ## 用法
 
-输入框上方的小条显示 `本会话 原文 82k → 27k 字 · 省 68% ｜累计 251k`，点开看每个会话各省多少，右边小按钮开关。
+输入框上方的小条显示 `累计 原文 251k → 82k 字 · 省 68% ｜本会话 +27k`，点开看每个会话各省多少，右边小按钮开关。
 
 ```
-token_saver status     # 本会话 + 累计省了多少
+token_saver status     # 累计 + 本会话省了多少
 token_saver sessions   # 每个会话分别省了多少
 token_saver off        # 立刻关掉（on 再开），不用重启
 token_saver logs       # 归档列表
@@ -45,6 +48,8 @@ token_saver grep path=<文件名> pattern="FATAL|timeout"
 | 想要 | 配置 |
 |---|---|
 | 更狠一点 | `headChars: 1200`、`tailChars: 1200` |
+| 读大文件也要压 | 默认已经压（`readCompress: true`），不想动就设 `readCompress: false` |
+| 不要结构摘要 | `digest: false` |
 | 某个工具的输必须逐行看完 | 从 `tools` 里去掉它，或 `minChars: 8000` |
 | 不想落盘 | `archive: false`（代价：中段真的没了） |
 | 别动网页正文 | `htmlTools: []` |
