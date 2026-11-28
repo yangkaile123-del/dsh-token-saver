@@ -1,0 +1,14 @@
+# 运行时产物，绝不入库
+.tmp/
+node_modules/
+*.log
+*.tgz
+
+# 编辑器 / 系统垃圾
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# 本机 DSH 数据
+storages/
