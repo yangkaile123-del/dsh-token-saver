@@ -1,5 +1,7 @@
 # dsh-token-saver
 
+[![ci](https://github.com/yangkaile123-del/dsh-token-saver/actions/workflows/ci.yml/badge.svg)](https://github.com/yangkaile123-del/dsh-token-saver/actions/workflows/ci.yml) [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 **DSH 插件 · 在工具输出进入上下文之前压缩它 · 全文自动归档 · 输入框实时省字小条**
 
 跑一条构建、一次测试、一个 `curl`，输出动辄几万字进上下文，其中 90% 是重复行、ANSI 颜色码和没人看的中段。
@@ -64,6 +66,10 @@ git clone https://github.com/yangkaile123-del/dsh-token-saver node_modules/dsh-t
 ```
 
 loader 会读包里的 `dsh.bundle.patch`（即 `cordis.patch.yml`）自动插入，不用手写补丁条目。
+
+> 国内网络连不上 github.com 时：改用任意 GitHub 镜像站、或走代理，或直接从
+> [Releases](https://github.com/yangkaile123-del/dsh-token-saver/releases) 下载 tar 包解压到
+> `node_modules/dsh-token-saver`，内容一样。
 
 ### 验证
 
