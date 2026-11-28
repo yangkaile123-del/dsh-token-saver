@@ -8,25 +8,34 @@
  * 只有一个工具 token_saver（status / on / off / preview / reset），
  * 描述写得很短，尽量不占 token。
  */
-import { mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
-import { compact, estimateTokens } from './lib/compact.mjs'
+import { basename, join, resolve, sep } from 'node:path'
+import { compact, compactHtml, estimateTokens } from './lib/compact.mjs'
 
 export const name = 'dsh-token-saver'
 export const inject = ['tools']
 
-const VERSION = '0.1.0'
+const VERSION = '0.2.0'
 
 const DEFAULTS = {
   enabled: true,
   tools: ['bash', 'pwsh', 'job_output'],
+  htmlTools: ['web_fetch'],
   minChars: 1800,
   headChars: 2200,
   tailChars: 2200,
   minGain: 500,
   archive: true,
   maxArchives: 80,
+  // 中段省略前把错误行捞回来
+  keepErrors: true,
+  errorContext: 3,
+  errorMaxLines: 40,
+  // 近似重复行折叠（骨架相同即算重复）
+  nearDup: true,
+  nearDupRun: 5,
+  nearDupMinSaving: 2000,
 }
 
 /** 这些工具的输出是「给模型精确读的」，压缩只会坏事。 */
@@ -62,11 +71,24 @@ function nowStamp() {
 export function apply(ctx, config = {}) {
   const cfg = { ...DEFAULTS, ...(config ?? {}) }
   cfg.tools = (Array.isArray(cfg.tools) ? cfg.tools : DEFAULTS.tools).map((t) => String(t))
-  for (const key of ['minChars', 'headChars', 'tailChars', 'minGain', 'maxArchives']) {
+  cfg.htmlTools = (Array.isArray(cfg.htmlTools) ? cfg.htmlTools : DEFAULTS.htmlTools).map((t) => String(t))
+  for (const key of [
+    'minChars',
+    'headChars',
+    'tailChars',
+    'minGain',
+    'maxArchives',
+    'errorContext',
+    'errorMaxLines',
+    'nearDupRun',
+    'nearDupMinSaving',
+  ]) {
     const value = Number(cfg[key])
     cfg[key] = Number.isFinite(value) && value >= 0 ? Math.floor(value) : DEFAULTS[key]
   }
   cfg.archive = cfg.archive !== false
+  cfg.keepErrors = cfg.keepErrors !== false
+  cfg.nearDup = cfg.nearDup !== false
 
   const home = process.env.DSH_HOME || join(homedir(), '.dsh')
   const root = join(home, 'storages', 'token-saver')
@@ -81,6 +103,8 @@ export function apply(ctx, config = {}) {
     savedChars: 0,
     savedTokens: 0,
     archived: 0,
+    errorLines: 0,
+    nearDupLines: 0,
     lastTool: null,
     lastAt: null,
   }
@@ -92,6 +116,8 @@ export function apply(ctx, config = {}) {
     compressed: 0,
     since: null,
     archiveFiles: 0,
+    errorLines: 0,
+    nearDupLines: 0,
   }
   let enabled = cfg.enabled !== false
 
@@ -167,6 +193,12 @@ export function apply(ctx, config = {}) {
         lifetime.archiveFiles = Number(raw.lifetime.archiveFiles) || 0
         lifetime.rawChars = Number(raw.lifetime.rawChars) || 0
         lifetime.outChars = Number(raw.lifetime.outChars) || 0
+        lifetime.errorLines = Number(raw.lifetime.errorLines) || 0
+        lifetime.nearDupLines = Number(raw.lifetime.nearDupLines) || 0
+        // 旧版本可能只存了 savedChars；把 rawChars 反推回来，避免出现「省的比原文还多」
+        if (lifetime.rawChars < lifetime.savedChars) {
+          lifetime.rawChars = lifetime.savedChars + lifetime.outChars
+        }
       }
     } catch {}
     if (!lifetime.since) {
@@ -180,7 +212,8 @@ export function apply(ctx, config = {}) {
     try {
       if (!enabled) return next()
       const tool = String(exec?.name ?? exec?.toolName ?? '')
-      if (!tool || HARD_SKIP.has(tool) || !cfg.tools.includes(tool)) return next()
+      const isHtml = cfg.htmlTools.includes(tool)
+      if (!tool || HARD_SKIP.has(tool) || (!cfg.tools.includes(tool) && !isHtml)) return next()
 
       const blocks = result?.content
       if (!Array.isArray(blocks) || blocks.length === 0) return next()
@@ -198,7 +231,7 @@ export function apply(ctx, config = {}) {
           continue
         }
 
-        const out = compact(block.text, cfg)
+        const out = isHtml ? compactHtml(block.text, cfg) : compact(block.text, cfg)
         if (out.skipped || out.savedChars < cfg.minGain) {
           replaced.push(block)
           continue
@@ -209,6 +242,8 @@ export function apply(ctx, config = {}) {
           const file = await saveArchive(tool, block.text)
           const where = file ? file.replace(home, '~') : '存档失败'
           text += `\n[token-saver：原文 ${int(block.text.length)} 字 → ${where}]`
+        } else if (isHtml) {
+          text += `\n[token-saver：HTML 去标签 + 去噪 ${int(block.text.length)} → ${int(text.length)} 字]`
         } else {
           text += `\n[token-saver：去噪 ${int(block.text.length)} → ${int(text.length)} 字]`
         }
@@ -229,11 +264,15 @@ export function apply(ctx, config = {}) {
         session.outChars += text.length
         session.savedChars += saved
         session.savedTokens += tokensSaved
+        session.errorLines += out.errorLines ?? 0
+        session.nearDupLines += out.stats?.nearDupLines ?? 0
         lifetime.compressed++
         lifetime.rawChars += block.text.length
         lifetime.outChars += text.length
         lifetime.savedChars += saved
         lifetime.savedTokens += tokensSaved
+        lifetime.errorLines += out.errorLines ?? 0
+        lifetime.nearDupLines += out.stats?.nearDupLines ?? 0
       }
 
       if (!touched) return next()
@@ -245,21 +284,52 @@ export function apply(ctx, config = {}) {
   })
 
   // ---- 工具：token_saver ------------------------------------------------
+  // ---- 归档路径解析：只允许读 archiveDir 里面的文件 ----
+  function resolveArchive(input) {
+    const raw = String(input ?? '').trim()
+    if (!raw) return null
+    const abs = raw.startsWith('~')
+      ? join(home, raw.slice(1))
+      : raw.startsWith('/')
+        ? raw
+        : join(archiveDir, raw)
+    const norm = resolve(abs)
+    return norm === archiveDir || norm.startsWith(archiveDir + sep) ? norm : null
+  }
+
+  async function archiveNames() {
+    try {
+      return (await readdir(archiveDir)).filter((n) => n.endsWith('.log')).sort().reverse()
+    } catch {
+      return []
+    }
+  }
+
+  // ---- 工具：token_saver ------------------------------------------------
   ctx.inject(['tools'], (sctx) =>
     sctx.tools.register({
       name: 'token_saver',
       description:
-        'token-saver：op=status 看已省下多少字/token；on|off 立即开关输出压缩；preview 用 text 或 path 预览压缩效果；reset 清零会话统计。',
+        'token-saver：status 看省了多少；on|off 开关压缩；preview 预览压缩效果；logs 列归档；show 按行读归档；grep 在归档里搜；reset 清零会话统计。',
       parameters: {
         type: 'object',
         properties: {
           op: {
             type: 'string',
-            enum: ['status', 'on', 'off', 'preview', 'reset'],
+            enum: ['status', 'on', 'off', 'preview', 'logs', 'show', 'grep', 'reset'],
             description: '要执行的动作，默认 status',
           },
           text: { type: 'string', description: 'preview：直接给一段原文' },
-          path: { type: 'string', description: 'preview：读取本地文件作为原文' },
+          path: {
+            type: 'string',
+            description: 'preview：读本地文件；show/grep：归档文件名或路径（相对 archive 目录）',
+          },
+          from: { type: 'number', description: 'show：从第几行开始，默认 1' },
+          lines: { type: 'number', description: 'show：读多少行，默认 120' },
+          pattern: { type: 'string', description: 'grep：正则或关键词' },
+          before: { type: 'number', description: 'grep：命中前显示几行，默认 2' },
+          after: { type: 'number', description: 'grep：命中后显示几行，默认 2' },
+          limit: { type: 'number', description: 'logs/grep：最多多少条，默认 logs 10 / grep 20' },
         },
         required: ['op'],
         additionalProperties: false,
@@ -290,6 +360,8 @@ export function apply(ctx, config = {}) {
           session.compressed = 0
           session.calls = 0
           session.archived = 0
+          session.errorLines = 0
+          session.nearDupLines = 0
           return { report: 'token-saver 会话统计已清零（累计统计保留）' }
         }
         if (op === 'preview') {
@@ -312,22 +384,108 @@ export function apply(ctx, config = {}) {
             `压缩 ${int(out.text.length)} 字 ≈ ${int(estimateTokens(out.text))} token（省 ${pct(source.length, out.text.length)}）`,
             out.skipped
               ? `未压缩：命中保护规则（${out.skipped}）`
-              : `去噪：ANSI ${int(out.stats.ansiChars)} 字 / 空行 ${int(out.stats.blankLines)} 行 / 重复行 ${int(out.stats.dupLines)} 行`,
+              : `去噪：ANSI ${int(out.stats.ansiChars)} 字 / 空行 ${int(out.stats.blankLines)} 行 / 完全重复 ${int(out.stats.dupLines)} 行 / 近似重复 ${int(out.stats.nearDupLines)} 行`,
+            out.errorLines > 0 ? `错误行回捞：${int(out.errorLines)} 条（原本会被中段省略吃掉）` : '错误行回捞：本次无命中',
             out.truncated ? `中段省略：${int(out.removedChars)} 字 / ${int(out.removedLines)} 行` : '中段未省略',
             '---- 压缩后开头 ----',
             sample,
           ]
           return { report: lines.join('\n') }
         }
+        if (op === 'logs') {
+          const limit = Math.min(50, Math.max(1, Number(args?.limit) || 10))
+          const names = await archiveNames()
+          if (names.length === 0) return { report: `归档目录还是空的：${archiveDir}` }
+          const rows = []
+          for (const name of names.slice(0, limit)) {
+            let size = 0
+            try {
+              size = (await stat(join(archiveDir, name))).size
+            } catch {}
+            rows.push(`${name}  ${int(size)} 字`)
+          }
+          return {
+            report: [
+              `归档目录：${archiveDir}（共 ${names.length} 个，显示最近 ${rows.length} 个）`,
+              ...rows,
+              '看内容：token_saver op=show path=<文件名> from=1 lines=120',
+            ].join('\n'),
+          }
+        }
+        if (op === 'show') {
+          const file = resolveArchive(args?.path)
+          if (!file) return { report: 'path 要给归档文件名（先 op=logs 列出），只能是 archive 目录里的文件' }
+          let raw = ''
+          try {
+            raw = await readFile(file, 'utf8')
+          } catch (error) {
+            return { report: `读不到 ${file}：${error?.message ?? error}` }
+          }
+          const all = raw.split('\n')
+          const from = Math.max(1, Math.floor(Number(args?.from) || 1))
+          const take = Math.min(400, Math.max(1, Math.floor(Number(args?.lines) || 120)))
+          const slice = all.slice(from - 1, from - 1 + take)
+          const consumed = from - 1 + slice.length
+          const more = all.length - consumed
+          const head = `--- ${basename(file)} 第 ${from}-${consumed} 行 / 共 ${all.length} 行${
+            more > 0 ? `，还有 ${more} 行（from=${consumed + 1}）` : ''
+          } ---`
+          return { report: [head, ...slice].join('\n') }
+        }
+        if (op === 'grep') {
+          const pattern = String(args?.pattern ?? '').trim()
+          if (!pattern) return { report: 'grep 需要 pattern=正则或关键词' }
+          const file = resolveArchive(args?.path)
+          if (!file) return { report: 'path 要给归档文件名（先 op=logs 列出）' }
+          let raw = ''
+          try {
+            raw = await readFile(file, 'utf8')
+          } catch (error) {
+            return { report: `读不到 ${file}：${error?.message ?? error}` }
+          }
+          let re
+          try {
+            re = new RegExp(pattern, 'i')
+          } catch {
+            re = new RegExp(pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i')
+          }
+          const before = Math.min(10, Math.max(0, Math.floor(Number(args?.before) ?? 2)))
+          const after = Math.min(10, Math.max(0, Math.floor(Number(args?.after) ?? 2)))
+          const maxHits = Math.min(60, Math.max(1, Math.floor(Number(args?.limit) || 20)))
+          const all = raw.split('\n')
+          const hits = []
+          for (let i = 0; i < all.length && hits.length < maxHits; i++) {
+            if (re.test(all[i])) hits.push(i)
+          }
+          if (hits.length === 0) return { report: `${basename(file)} 里没找到 /${pattern}/` }
+          const keep = new Set()
+          for (const i of hits) {
+            for (let k = Math.max(0, i - before); k <= Math.min(all.length - 1, i + after); k++) keep.add(k)
+          }
+          const out = []
+          let prev = -2
+          for (const k of [...keep].sort((a, b) => a - b)) {
+            if (k !== prev + 1) out.push('  ⋯')
+            out.push(`${k + 1}: ${all[k]}`)
+            prev = k
+          }
+          const head = `--- ${basename(file)}：命中 ${hits.length} 处（最多显示 ${maxHits} 处） ---`
+          return { report: [head, ...out].join('\n') }
+        }
 
         const since = lifetime.since ? lifetime.since.slice(0, 10) : '今日'
+        const names = await archiveNames()
         return {
           report: [
             `token-saver v${VERSION}　状态：${enabled ? '开' : '关'}`,
             `生效工具：${cfg.tools.join('、')}（≥${int(cfg.minChars)} 字才处理，收益 ≥${int(cfg.minGain)} 字才替换）`,
+            `HTML 工具：${cfg.htmlTools.length ? cfg.htmlTools.join('、') : '无'}（剥标签 + 文本压缩）`,
+            `错误行回捞：${cfg.keepErrors ? `开（每条带 ${int(cfg.errorContext)} 行后文，上限 ${int(cfg.errorMaxLines)} 行）` : '关'}`,
+            `近似重复折叠：${cfg.nearDup ? `开（连续 ≥${int(cfg.nearDupRun)} 行同骨架，总省 ≥${int(cfg.nearDupMinSaving)} 字才动手）` : '关'}`,
             `本会话：处理 ${int(session.calls)} 次，压缩 ${int(session.compressed)} 次，省 ${int(session.savedChars)} 字 ≈ ${int(session.savedTokens)} token`,
+            `　其中回捞错误行 ${int(session.errorLines)} 条，折叠近似重复行 ${int(session.nearDupLines)} 行`,
             `累计（自 ${since}）：压缩 ${int(lifetime.compressed)} 次，省 ${int(lifetime.savedChars)} 字 ≈ ${int(lifetime.savedTokens)} token`,
-            `存档：${archiveDir}（保留最近 ${int(cfg.maxArchives)} 个）`,
+            `归档：${archiveDir}（${names.length} 个文件，保留最近 ${int(cfg.maxArchives)} 个；op=logs 列出，op=show/grep 读）`,
           ].join('\n'),
         }
       },
@@ -340,6 +498,9 @@ export function apply(ctx, config = {}) {
     version: VERSION,
     enabled,
     tools: cfg.tools,
+    htmlTools: cfg.htmlTools,
+    keepErrors: cfg.keepErrors,
+    nearDup: cfg.nearDup,
     minChars: cfg.minChars,
     minGain: cfg.minGain,
     compressed: session.compressed,
@@ -349,6 +510,8 @@ export function apply(ctx, config = {}) {
     savedChars: session.savedChars,
     savedTokens: session.savedTokens,
     archived: session.archived,
+    errorLines: session.errorLines,
+    nearDupLines: session.nearDupLines,
     lastTool: session.lastTool,
     lastAt: session.lastAt,
     lifetime: {
@@ -357,6 +520,8 @@ export function apply(ctx, config = {}) {
       outChars: lifetime.outChars,
       savedChars: lifetime.savedChars,
       savedTokens: lifetime.savedTokens,
+      errorLines: lifetime.errorLines,
+      nearDupLines: lifetime.nearDupLines,
       since: lifetime.since,
     },
   })

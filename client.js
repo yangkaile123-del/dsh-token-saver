@@ -138,7 +138,10 @@
           }, []);
 
           react.useEffect(function () {
-            var saved = runtime ? Number(runtime.savedChars) || 0 : 0;
+            var lifeNow = runtime && runtime.lifetime ? runtime.lifetime : null;
+            var saved = lifeNow
+              ? Number(lifeNow.savedChars) || 0
+              : runtime ? Number(runtime.savedChars) || 0 : 0;
             if (lastSaved.current >= 0 && saved > lastSaved.current) setFlashAt(Date.now());
             lastSaved.current = saved;
           }, [runtime]);
@@ -156,11 +159,25 @@
           }
 
           var enabled = runtime ? runtime.enabled !== false : true;
-          var rawChars = runtime ? Number(runtime.rawChars) || 0 : 0;
-          var outChars = runtime ? Number(runtime.outChars) || 0 : 0;
-          var compressed = runtime ? Number(runtime.compressed) || 0 : 0;
-          var savedTokens = runtime ? Number(runtime.savedTokens) || 0 : 0;
-          var savedChars = runtime ? Number(runtime.savedChars) || 0 : 0;
+          // 口径：优先用累计（lifetime），没有累计数据才退回本会话
+          var life = runtime && runtime.lifetime ? runtime.lifetime : null;
+          function pick(key) {
+            if (life) {
+              var lv = Number(life[key]);
+              if (Number.isFinite(lv) && lv > 0) return lv;
+            }
+            if (runtime) {
+              var sv = Number(runtime[key]);
+              if (Number.isFinite(sv) && sv > 0) return sv;
+            }
+            return 0;
+          }
+          var rawChars = pick("rawChars");
+          var outChars = pick("outChars");
+          var compressed = pick("compressed");
+          var savedTokens = pick("savedTokens");
+          var savedChars = pick("savedChars");
+          var errorLines = pick("errorLines");
           var percent = rawChars > 0 ? Math.round((1 - outChars / rawChars) * 100) : 0;
 
           var pillStyle = Object.assign({}, PILL_STYLE);
@@ -180,6 +197,7 @@
             children.push(react.createElement("span", { key: "t", style: MUTED_STYLE }, "token-saver 已关"));
           } else if (rawChars > 0) {
             children.push(
+              react.createElement("span", { key: "l", style: MUTED_STYLE }, "累计 "),
               react.createElement("span", { key: "a", style: MUTED_STYLE }, "原文 "),
               react.createElement("span", { key: "b", style: NUM_STYLE }, fmt(rawChars)),
               react.createElement("span", { key: "c", style: MUTED_STYLE }, " → "),
@@ -198,7 +216,9 @@
           var title = enabled
             ? "token-saver v" + (runtime ? runtime.version : "") +
               "：累计压缩 " + compressed + " 次，省 " + savedChars + " 字 ≈ " + savedTokens +
-              " token（原文 " + rawChars + " → " + outChars + " 字）。点击关闭压缩。"
+              " token（原文 " + rawChars + " → " + outChars + " 字）" +
+              (errorLines > 0 ? "，回捞错误行 " + errorLines + " 条" : "") +
+              "。点击关闭压缩。"
             : "token-saver 已关闭。点击开启。";
 
           return react.createElement(
