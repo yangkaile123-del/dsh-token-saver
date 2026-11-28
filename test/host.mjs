@@ -138,6 +138,15 @@ writeFileSync(hugePath, 'x'.repeat(3 * 1024 * 1024))
 const previewed = await state.tool.execute({ op: 'preview', path: hugePath })
 assert.ok(previewed.report.includes('只读了前'), 'preview 没限长：' + previewed.report.split('\n')[0])
 
+// 6b) preview 得认 `~` 和相对路径（真机上就是这么用的）
+const tildeFile = join(HOME, 'tilde-sample.log')
+writeFileSync(tildeFile, Array.from({ length: 400 }, (_, i) => `line ${i} 都是一样的内容 ${'x'.repeat(40)}`).join('\n'))
+const tildePreview = await state.tool.execute({ op: 'preview', path: '~/tilde-sample.log' })
+assert.ok(!tildePreview.report.startsWith('读不到'), '`~` 没展开：' + tildePreview.report.split('\n')[0])
+assert.ok(tildePreview.report.includes('原文'), 'preview 应该拿到内容：' + tildePreview.report.split('\n')[0])
+const relPreview = await state.tool.execute({ op: 'preview', path: 'tilde-sample.log' })
+assert.ok(!relPreview.report.startsWith('读不到'), '相对路径没解析：' + relPreview.report.split('\n')[0])
+
 // 7) 归档路径越界要被拒
 const escape = await state.tool.execute({ op: 'show', path: '../../etc/passwd' })
 assert.ok(escape.report.includes('只能是 archive'), '越界路径没被拦住：' + escape.report)

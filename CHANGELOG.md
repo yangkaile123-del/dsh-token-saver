@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3.7 — 2026-11-28
+
+### 修复
+
+- **`preview path=` 不认 `~` 和相对路径**：`preview path=~/logs/build.log` 直接报 `ENOENT`，
+  因为路径原样丢给了 `open()`。现在会展开 `~`，相对路径先按工作目录找、找不到再按 `DSH_HOME` 找。
+  归档检索（`show` / `grep`）仍然只认 archive 目录之内，这条不变。
+
 ## v0.3.6 — 2026-11-28
 
 真机 `cat` 一份 288KB 的 JSON 之后发现的问题，全修掉。

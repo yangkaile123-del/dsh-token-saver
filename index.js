@@ -16,7 +16,7 @@ import { compact, compactHtml, estimateTokens } from './lib/compact.mjs'
 export const name = 'dsh-token-saver'
 export const inject = ['tools']
 
-const VERSION = '0.3.6'
+const VERSION = '0.3.7'
 
 const DEFAULTS = {
   enabled: true,
@@ -527,6 +527,14 @@ export function apply(ctx, config = {}) {
   // ---- 限长读：归档可以很大，别为了一次 preview 把整份 MB 级日志读进内存 ----
   const PREVIEW_MAX = 2 * 1024 * 1024
   const READ_MAX = 16 * 1024 * 1024
+  // preview 是给人用的，得认 `~` 和相对路径；归档检索那条走 resolveArchive，只认 archive 之内
+  function expandPath(input) {
+    const raw = String(input ?? '').trim()
+    if (!raw) return ''
+    if (raw === '~') return home
+    if (raw.startsWith('~/')) return join(home, raw.slice(2))
+    return resolve(raw)
+  }
   async function readCapped(file, maxBytes) {
     const fh = await open(file, 'r')
     try {
@@ -645,13 +653,21 @@ export function apply(ctx, config = {}) {
           const path = typeof args?.path === 'string' ? args.path : ''
           let previewNote = ''
           if (!source && path) {
-            try {
-              const got = await readCapped(path, PREVIEW_MAX)
-              source = got.text
-              if (got.truncated) previewNote = `（文件 ${int(got.size)} 字节，只读了前 ${int(PREVIEW_MAX)} 字节）`
-            } catch (error) {
-              return { report: `读不到 ${path}：${error?.message ?? error}` }
+            // 相对路径先按当前工作目录找，找不到再按 $DSH_HOME 找（两条都是人常用的写法）
+            const candidates = [expandPath(path)]
+            if (!path.startsWith('/') && !path.startsWith('~')) candidates.push(join(home, path))
+            let lastError = null
+            for (const full of candidates) {
+              try {
+                const got = await readCapped(full, PREVIEW_MAX)
+                source = got.text
+                if (got.truncated) previewNote = `（文件 ${int(got.size)} 字节，只读了前 ${int(PREVIEW_MAX)} 字节）`
+                break
+              } catch (error) {
+                lastError = error
+              }
             }
+            if (!source) return { report: `读不到 ${path}：${lastError?.message ?? lastError}` }
           }
           if (!source) {
             return { report: 'preview 需要 text=一段原文 或 path=本地文件路径' }
