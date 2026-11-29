@@ -16,7 +16,7 @@ import { compact, compactHtml, estimateTokens } from './lib/compact.mjs'
 export const name = 'dsh-token-saver'
 export const inject = ['tools']
 
-const VERSION = '0.3.7'
+const VERSION = '0.3.8'
 
 const DEFAULTS = {
   enabled: true,
@@ -46,6 +46,10 @@ const DEFAULTS = {
   nearDup: true,
   nearDupRun: 5,
   nearDupMinSaving: 2000,
+  // 超过这个量就别逐字分析了：只切头尾，跳过结构摘要与 JSON 解析
+  maxInputChars: 4_000_000,
+  // 归档总量上限（字符近似字节）；超出从最旧的删
+  maxArchiveBytes: 200 * 1024 * 1024,
 }
 
 /** 这些工具的输出是「给模型精确读的」，压缩只会坏事。 */
@@ -91,6 +95,8 @@ export function apply(ctx, config = {}) {
     'errorMaxLines',
     'nearDupRun',
     'nearDupMinSaving',
+    'maxInputChars',
+    'maxArchiveBytes',
     'errorLineMax',
     'errorMaxChars',
     'digestMaxChars',
@@ -225,11 +231,33 @@ export function apply(ctx, config = {}) {
           await unlink(join(archiveDir, names[i]))
         } catch {}
       }
+      // 只限个数不限字节：80 个 MB 级日志照样能把手机存储吃光。再从最旧的开始按总量删。
+      if (cfg.maxArchiveBytes <= 0) return
+      const kept = names.slice(Math.max(0, extra))
+      const sizes = []
+      let total = 0
+      for (const name of kept) {
+        let size = 0
+        try {
+          size = (await stat(join(archiveDir, name))).size
+        } catch {}
+        sizes.push([name, size])
+        total += size
+      }
+      for (const [name, size] of sizes) {
+        if (total <= cfg.maxArchiveBytes) break
+        try {
+          await unlink(join(archiveDir, name))
+          total -= size
+        } catch {}
+      }
     } catch {}
     pruneBusy = false
   }
 
   async function saveArchive(tool, text) {
+    // 单份就超过总预算的文件存了也会被 prune 立刻删掉，不如直接不写
+    if (cfg.maxArchiveBytes > 0 && text.length > cfg.maxArchiveBytes) return null
     try {
       await mkdir(archiveDir, { recursive: true })
       // 同一毫秒里两次落盘（一次工具调用有多个大文本块）不能互相覆盖
@@ -314,7 +342,11 @@ export function apply(ctx, config = {}) {
   function bump(rec, rawText, outText, extra = {}) {
     const saved = rawText.length - outText.length
     if (saved <= 0) return 0
-    const tokensSaved = Math.max(0, estimateTokens(rawText) - estimateTokens(outText))
+    // 逐字估算对 MB 级文本太贵（2.5MB 双算约 90ms），超限按比例估一个数
+    const tokensSaved =
+      rawText.length > cfg.maxInputChars
+        ? Math.round(saved / 3.6)
+        : Math.max(0, estimateTokens(rawText) - estimateTokens(outText))
     const fields = {
       compressed: 1,
       rawChars: rawText.length,
@@ -462,8 +494,14 @@ export function apply(ctx, config = {}) {
         if (Number(args.offset) > 0 || Number(args.limit) > 0) return next()
         const text = blocks.find((b) => b?.type === 'text' && typeof b.text === 'string')?.text
         if (typeof text !== 'string' || text.length < cfg.readMinChars) return next()
-        const out = elideRead(text, cfg)
-        if (!out) return next()
+        // 行数不够（一行 JSON、minified js、200 行×1KB 的超长行）时 elideRead 会放弃，
+        // 这种超大单行反而最该压：退回通用压缩，让它按记录边界切头尾
+        let out = elideRead(text, cfg)
+        if (!out) {
+          const fallback = compact(text, text.length > cfg.maxInputChars ? { ...cfg, digest: false } : cfg)
+          if (!fallback.truncated) return next()
+          out = { text: fallback.text, omitted: fallback.removedLines, from: null, to: null, total: null }
+        }
         let body = out.text
         if (cfg.archive) {
           const slug = String(args.file_path ?? 'file').replace(/[^\w.\-\u4e00-\u9fa5]+/g, '_').replace(/^_+|_+$/g, '').slice(-40) || 'file'
@@ -484,17 +522,23 @@ export function apply(ctx, config = {}) {
           continue
         }
 
-        const out = isHtml ? compactHtml(block.text, cfg) : compact(block.text, cfg)
+        // 超大输入（几十 MB 的日志）不值得逐字分析：跳过结构摘要与 JSON 解析，只切头尾
+        const capCfg = block.text.length > cfg.maxInputChars ? { ...cfg, digest: false } : cfg
+        const out = isHtml ? compactHtml(block.text, capCfg) : compact(block.text, capCfg)
         if (out.skipped || out.savedChars < cfg.minGain) {
           replaced.push(block)
           continue
         }
 
         let text = out.text
-        if (out.truncated && cfg.archive) {
+        // 只要动过手就存全文：真正删掉大块内容的往往是近似重复折叠，折叠后文本变短，
+        // 不再触发「中段省略」，旧逻辑于是既没存档也没告诉模型去哪找回原文。
+        if (cfg.archive) {
+          const size = `${int(block.text.length)} → ${int(text.length)} 字`
           const file = await saveArchive(tool, block.text)
-          const where = file ? file.replace(home, '~') : '存档失败'
-          text += `\n[token-saver：原文 ${int(block.text.length)} 字 → ${where}]`
+          text += file
+            ? `\n[token-saver：去噪 ${size}，全文 ${file.replace(home, '~')}]`
+            : `\n[token-saver：去噪 ${size}（原文未存档：超过归档上限或写盘失败）]`
         } else if (isHtml) {
           text += `\n[token-saver：HTML 去标签 + 去噪 ${int(block.text.length)} → ${int(text.length)} 字]`
         } else {
@@ -813,7 +857,6 @@ export function apply(ctx, config = {}) {
     stateHits,
     sessionId: currentSid,
     sessionLabel: sessionLabel(currentSid),
-    sessionTitle: session.title ?? null,
     sessionCount: [...sessions.values()].filter((rec) => rec.compressed > 0).length,
     compressed: session.compressed,
     calls: session.calls,
@@ -836,7 +879,6 @@ export function apply(ctx, config = {}) {
       .map(([sid, rec]) => ({
         id: sid,
         label: sessionLabel(sid),
-        title: rec.title ?? null,
         compressed: rec.compressed,
         rawChars: rec.rawChars,
         outChars: rec.outChars,
@@ -867,14 +909,20 @@ export function apply(ctx, config = {}) {
     } catch {}
   }
 
-  // 同源 + 非跨站即可读：这条桥只暴露字数统计，没有敏感信息。
+  // 同源 + 非跨站才放行。这条桥没有任何鉴权中间件兜着（webServer 的路由是直挂监听器），
+  // 所以「两个头都没有」的请求也一并拒掉：浏览器页面一定带其中至少一个。
   const bridgeAllowed = (req, res) => {
-    if (req.headers?.['sec-fetch-site'] === 'cross-site') {
+    const site = req.headers?.['sec-fetch-site']
+    if (site === 'cross-site') {
       writeJson(res, 403, { ok: false, error: 'cross-site request rejected' })
       return false
     }
     const hostHeader = String(req.headers?.host ?? '')
     const origin = req.headers?.origin
+    if (site === undefined && origin === undefined) {
+      writeJson(res, 403, { ok: false, error: 'no browser context' })
+      return false
+    }
     if (typeof origin === 'string' && origin.length > 0) {
       try {
         if (new URL(origin).host !== hostHeader) {

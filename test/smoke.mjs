@@ -209,6 +209,15 @@ const csvRescue = compact(statusCsv, {})
 const rescuedRows = (csvRescue.text.match(/^\s{2}\d+,(?:ok|error),\d+$/gm) ?? []).length
 assert.ok(rescuedRows <= 8, `表格类数据的错误行最多留几行样本，实际 ${rescuedRows}`)
 
+// 骨架完全统一的 JSONL：折叠吃满全文时摘要仍要出现在正文里（摘要在折叠前抽）
+const uniformJsonl = Array.from({ length: 5000 }, (_, i) =>
+  JSON.stringify({ ts: 1700000000 + i, level: 'info', msg: `请求 ${i}`, ms: i % 90 }),
+).join('\n')
+const uniformOut = compact(uniformJsonl, {})
+assert.ok(uniformOut.stats.nearDupLines > 4000, '前提：这种数据应该被折叠')
+assert.ok(uniformOut.text.includes('结构：JSONL'), '统一骨架 JSONL 的摘要被折叠弄空了：' + uniformOut.text.slice(-160))
+assert.ok(uniformOut.digest.includes('结构：JSONL'), 'digest 字段也要有值')
+
 /* ------------------------------------------------------------------ */
 console.log('PASS')
 console.log(

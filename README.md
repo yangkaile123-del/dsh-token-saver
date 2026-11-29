@@ -51,7 +51,8 @@ token_saver grep path=<文件名> pattern="FATAL|timeout"
 | 读大文件也要压 | 默认已经压（`readCompress: true`），不想动就设 `readCompress: false` |
 | 不要结构摘要 | `digest: false` |
 | 某个工具的输必须逐行看完 | 从 `tools` 里去掉它，或 `minChars: 8000` |
-| 不想落盘 | `archive: false`（代价：中段真的没了） |
+| 不想落盘 | `archive: false`（代价：折叠和中段省略掉的原文真的没了） |
+| 归档别吃满存储 | `maxArchiveBytes: 67108864`（64MB，默认 200MB） |
 | 别动网页正文 | `htmlTools: []` |
 
 ## 卸载

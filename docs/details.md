@@ -64,14 +64,16 @@ git clone https://github.com/yangkaile123-del/dsh-token-saver node_modules/dsh-t
 | `headChars` | `2200` | 保留开头多少字 |
 | `tailChars` | `2200` | 保留结尾多少字 |
 | `minGain` | `500` | 压完省不到这个字数就当作没压 |
-| `archive` | `true` | 中段被省略时把原文落盘 |
-| `maxArchives` | `80` | 归档文件上限，超出按时间戳删最旧 |
+| `archive` | `true` | 只要压缩动过手就把原文落盘（含只做了近似重复折叠、没触发中段省略的情况） |
+| `maxArchives` | `80` | 归档文件个数上限，超出按时间戳删最旧 |
+| `maxArchiveBytes` | `209715200`（200MB） | 归档总量上限，超出继续从最旧的删；单份超过这个值直接不存 |
 | `keepErrors` | `true` | 省略前把错误行（含后文）捞回来 |
 | `errorContext` | `3` | 每条错误行后面带几行上下文 |
 | `errorMaxLines` | `40` | 一次最多回捞多少行 |
 | `nearDup` | `true` | 近似重复行折叠 |
 | `nearDupRun` | `5` | 连续多少行同骨架才折 |
 | `nearDupMinSaving` | `2000` | 近似重复总共省不到这个字数就不动手 |
+| `maxInputChars` | `4000000` | 单个文本块超过这个字数就只切头尾，跳过结构摘要与 JSON 解析（防止几十 MB 的日志把手机拖死） |
 | `errorLineMax` | `300` | 回捞的单行最多留多少字（防止一行几万字的输出把错误区撑爆） |
 | `errorMaxChars` | `4000` | 回捞区块的总字数上限 |
 | `digest` | `true` | 结构化摘要：识别 JSON 数组 / JSONL / CSV / 表格，输出字段、行数、数值范围、取值分布 |
@@ -109,11 +111,14 @@ git clone https://github.com/yangkaile123-del/dsh-token-saver node_modules/dsh-t
 3. **连续空行折叠**成一行
 4. **连续完全重复行折叠**成一行，标 `↳ 上一行重复 N 次`
 5. **近似重复行折叠** —— 连续 ≥5 行「骨架」相同（时间戳、id、耗时、UUID、hex 换成占位符后一样），
-   折成「首行 + `↳ 同上 N 行（骨架相同：…）` + 末行」，总省 ≥2000 字才动手
+   折成「首行 + `↳ 同上 N 行（骨架相同：…）` + 末行」，总省 ≥2000 字才动手；
+   连续组 ≥40 行时两头各留 2 行（只留首尾两行的话，中间那些独立取值模型连抽样都看不到）
 6. **结构化摘要** —— 认出 JSON 数组 / JSONL / CSV / TSV / 对齐表格 / `key=value` 记录时，
    在省略标记后面补一段「`ⓘ 结构：JSON 数组 · 1,200 条 · 5 个字段`」加每个字段的统计：
    数值字段给范围与均值，低基数字段给取值分布（`ok×900、error×300`），
    高基数字段给「N 种取值，例：…」。摘要最多吃掉省略量的 10%，否则不加。
+   摘要从**折叠之前**的文本里抽（折叠会插入 `↳ 同上` 注释行，JSONL/CSV 当场解析失败）；
+   折叠把全文吃满、不再触发中段省略时，摘要会附在正文末尾，不会丢。
    表格类形状最多捞 3 行错误样本（取值分布里已经写明 `error×356`）；`key=value` 那种日志照常捞满。
    `bash` 只留尾部导致 JSON 被截断时，会从第一个 `{` 到最后一个 `}` 包成数组救回来，摘要标「（片段）」。
 7. **错误行回捞** —— 省略之前先把中段里的 `ERROR / FATAL / exception / traceback / panic / timeout /
@@ -124,7 +129,8 @@ git clone https://github.com/yangkaile123-del/dsh-token-saver node_modules/dsh-t
    `… （中间省略 54972 字 / 509 行，全文见归档） …`；原文是单行数据（压缩过的 JSON）时改成
    `… （中间省略 59,584 字（原文是单行数据，按记录边界切分），全文见归档） …`，
    切点会挪到 `},{` 这种记录边界，不会切在字段中间。
-9. 末尾追加 `[token-saver：原文 64,139 字 → ~/storages/token-saver/archive/....log]`
+9. 末尾追加 `[token-saver：去噪 64,139 → 1,240 字，全文 ~/storages/token-saver/archive/....log]`；
+   关掉 `archive` 时给的是 `[token-saver：去噪 64,139 → 1,240 字]`，**压缩过的块一定带这一行**
 
 HTML / 网页结果（`htmlTools`）走另一条前处理：删 `<script>/<style>/<svg>/注释`，
 块级标签转换行，HTML 实体解码，再进上面这套文本管道。
@@ -138,6 +144,8 @@ HTML / 网页结果（`htmlTools`）走另一条前处理：删 `<script>/<style
 - 保留前 `readHeadLines` 行与后 `readTailLines` 行，中间替换成
   `… （中间省略 500 行，第 61–560 行） …`，并附一行
   `[token-saver：read 共 600 行，第 61–560 行 未展示。要看这段：read 同一路径 offset=61 limit=400]`
+- 行数不够、压不动的时候（一行 JSON、minified js、200 行但每行 1KB）退回通用管道：
+  按记录边界切头尾，标记写「原文是单行数据，按记录边界切分」，不再原样放行。
 - 原文照样落归档，尾注给出路径。
 
 ### 原样放行

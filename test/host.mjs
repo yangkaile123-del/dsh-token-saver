@@ -1,7 +1,7 @@
 // 宿主侧的回归测试：钩子记账、开关持久化、会话淘汰、桥路由、限长读。
 // 用桩 ctx 真跑 apply()，不依赖引擎；DSH_HOME 指向临时目录，不碰真实 stats.json。
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -95,8 +95,9 @@ assert.ok(keep.includes('bulk-129'), '当前会话被淘汰了')
 
 // 5) 桥：state 只收 GET；switch 改开关并返回最新状态
 const route = (p) => state.routes.find((r) => r.path === p).handler
+// 浏览器页面一定带 sec-fetch-site；测试里默认补上，模拟真实同源请求（个别用例显式覆盖）
 const call = async (handler, { method = 'GET', headers = {}, body = '' } = {}) => {
-  const req = { method, headers: { host: '127.0.0.1:3080', ...headers } }
+  const req = { method, headers: { host: '127.0.0.1:3080', 'sec-fetch-site': 'same-origin', ...headers } }
   const chunks = []
   const res = {
     statusCode: 0,
@@ -202,4 +203,54 @@ const statusWithDigest = await state.tool.execute({ op: 'status' })
 assert.ok(/结构化摘要 \d+ 次/.test(statusWithDigest.report), 'status 没统计摘要次数')
 assert.ok(/read 压缩 \d+ 次/.test(statusWithDigest.report), 'status 没统计 read 压缩次数')
 
-console.log('PASS host: 钩子 / 开关持久化 / 会话淘汰 / 桥路由 / 限长读 / 路径越界 / read 压缩 / 结构化摘要')
+// 12) 近似重复折叠也必须存档：v0.3.7 只在「中段省略」时存原文，折叠把文本压短后没人存，
+//     模型只能看到「↳ 同上 N 行」，57 万字凭空消失。
+const foldy = Array.from({ length: 3000 }, (_, i) =>
+  `[10:04:59] INFO worker-${i % 8} GET /api/items/${i} 200 ${10 + (i % 5)}ms id=${700000 + i}`,
+).join('\n')
+const foldOut = await state.handler(execOf('sess-fold', '折叠'), { content: [{ type: 'text', text: foldy }] }, next)
+assert.equal(foldOut.kind, 'accept')
+const foldText = foldOut.content[0].text
+assert.ok(foldText.includes('↳ 同上'), '折叠没生效，用例前提不成立')
+assert.ok(
+  foldText.includes('全文 ~/storages/token-saver/archive/'),
+  '折叠后没给归档路径：' + foldText.slice(-220),
+)
+const archived = readdirSync(archiveDir)
+  .filter((n) => n.endsWith('.log') && n !== 'huge.log')
+  .some((n) => readFileSync(join(archiveDir, n), 'utf8').includes('id=700000'))
+assert.ok(archived, '折叠掉的原文没落进 archive，模型无从自救')
+
+// 13) 骨架完全统一的 JSONL 也要出结构摘要（摘要在折叠前抽，折叠插的注释行不能毁掉它）
+const jsonl = Array.from({ length: 20000 }, (_, i) =>
+  JSON.stringify({ ts: 1700000000 + i, level: 'info', msg: `请求 ${i} 处理完成`, ms: i % 90 }),
+).join('\n')
+const jsonlOut = await state.handler(execOf('sess-jsonl', 'JSONL'), { content: [{ type: 'text', text: jsonl }] }, next)
+assert.equal(jsonlOut.kind, 'accept')
+assert.ok(
+  jsonlOut.content[0].text.includes('结构：JSONL'),
+  '统一骨架 JSONL 的摘要被折叠弄空了：' + jsonlOut.content[0].text.slice(0, 300),
+)
+
+// 14) 单行超长 read（minified js / 一行 JSON）也要压：elideRead 按行数判断会直接放行
+const oneLine = `const A={${Array.from({ length: 3000 }, (_, i) => `k${i}:${i}`).join(',')}}`
+assert.ok(oneLine.length > 6000)
+const oneOut = await state.handler(
+  { ...readExec, arguments: { file_path: '/tmp/min.js' } },
+  { content: [{ type: 'text', text: oneLine }] },
+  next,
+)
+assert.equal(oneOut.kind, 'accept', '单行超长 read 没被压缩')
+assert.ok(oneOut.content[0].text.length < oneLine.length / 3, '单行 read 压得不够')
+
+// 15) 桥：没有浏览器上下文的请求（curl / 别的 App 直连 3080）要拒；payload 不带会话标题
+const noBrowser = await call(route('/api/token-saver/state'), { headers: { 'sec-fetch-site': undefined } })
+assert.equal(noBrowser.status, 403, '无 sec-fetch-site / origin 的请求该被拒')
+assert.equal(noBrowser.body.error, 'no browser context')
+const stateBody = (await call(route('/api/token-saver/state'))).body
+assert.equal(stateBody.sessionTitle, undefined, 'state 不该带会话标题')
+assert.ok(stateBody.sessions.every((s) => s.title === undefined), '会话列表不该带标题')
+
+console.log(
+  'PASS host: 钩子 / 开关持久化 / 会话淘汰 / 桥路由 / 限长读 / 路径越界 / read 压缩 / 结构化摘要 / 折叠存档 / 单行 read / 桥拒绝直连',
+)
