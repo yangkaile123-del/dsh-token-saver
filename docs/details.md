@@ -14,7 +14,7 @@ README 只留了最短的路径；这里是全部细节。
 
 ```json
 {
-  "dependencies": { "dsh-token-saver": "file:./node_modules/dsh-token-saver" },
+  "dependencies": { "dsh-token-saver": "^0.3.8" },
   "dsh": { "profile": { "bundles": ["dsh-token-saver", "...其它已有"] } }
 }
 ```

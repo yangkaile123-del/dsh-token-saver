@@ -15,19 +15,34 @@
 
 ```sh
 cd <DSH_HOME>/profiles/<profile>
-git clone https://github.com/yangkaile123-del/dsh-token-saver node_modules/dsh-token-saver
+npm i dsh-token-saver
 ```
 
 profile 的 `package.json` 两处都要写（`dependencies` 决定「已安装的插件」认不认，`bundles` 决定插不插进引擎）：
 
 ```json
 {
-  "dependencies": { "dsh-token-saver": "file:./node_modules/dsh-token-saver" },
+  "dependencies": { "dsh-token-saver": "^0.3.8" },
   "dsh": { "profile": { "bundles": ["dsh-token-saver"] } }
 }
 ```
 
 然后 **重启引擎**（设置 → 重启引擎）。装不上看 [深入说明](docs/details.md#安装)。
+
+<details>
+<summary>本地开发（要改代码、跟着 git 提交走）</summary>
+
+```sh
+cd <DSH_HOME>/profiles/<profile>
+git clone https://github.com/yangkaile123-del/dsh-token-saver node_modules/dsh-token-saver
+```
+
+`dependencies` 那行改成 `"dsh-token-saver": "file:./node_modules/dsh-token-saver"`，其余同上。
+
+注意：`file:` 依赖会在**每次引擎启动时**按源目录把 `node_modules` 里的副本重拷一遍。所以要么直接改源目录，
+要么改完仓库后同步过去——只改 `node_modules/dsh-token-saver`，下一次启动就被覆盖回旧版。
+
+</details>
 
 ## 用法
 
