@@ -2,6 +2,12 @@
 
 ## v0.3.8 — 2026-11-29
 
+### 其它
+
+- **包名改为 scoped**：`@yangkaile123-del/dsh-token-saver`。裸名 `dsh-token-saver` 被 npm 的近似名保护挡下
+  （已存在 `dsh-tokensaver`），换 scoped 名同时便于区分同名仓库。profile 的 `dependencies` / `bundles`
+  与 `cordis.patch.yml` 里的 `name` 都要写完整 scoped 名。
+
 这一版修的是「压完之后模型没法自救」的问题，全部有实测复现。
 
 ### 修复

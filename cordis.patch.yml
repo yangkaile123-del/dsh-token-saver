@@ -1,14 +1,15 @@
 # dsh-token-saver bundle patch
 #
-# 这个文件是给「bundle 安装」用的：把 dsh-token-saver 写进 profile 的
+# 这个文件是给「bundle 安装」用的：把 @yangkaile123-del/dsh-token-saver 写进 profile 的
 # package.json → dsh.profile.bundles 之后，loader 会读 dsh.bundle.patch
 # （也就是本文件）并自动插入下面这条。
 #
 # 如果你是手动插 profile 自己的 cordis.patch.yml，就照抄下面这条；
 # 两边只留一个，同一个 id 插两次 loader 会拒绝。
+# 注意 name 要写完整的 scoped 包名（npm 上叫 @yangkaile123-del/dsh-token-saver）。
 - insert:
     - id: token-saver
-      name: dsh-token-saver
+      name: @yangkaile123-del/dsh-token-saver
       config:
         enabled: true
         # 只处理这些工具的输出；read / grep / write 之类永不压缩

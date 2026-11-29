@@ -14,8 +14,8 @@ README 只留了最短的路径；这里是全部细节。
 
 ```json
 {
-  "dependencies": { "dsh-token-saver": "^0.3.8" },
-  "dsh": { "profile": { "bundles": ["dsh-token-saver", "...其它已有"] } }
+  "dependencies": { "@yangkaile123-del/dsh-token-saver": "^0.3.8" },
+  "dsh": { "profile": { "bundles": ["@yangkaile123-del/dsh-token-saver", "...其它已有"] } }
 }
 ```
 
@@ -27,7 +27,8 @@ README 只留了最短的路径；这里是全部细节。
 
 ```sh
 cd <DSH_HOME>/profiles/<profile>
-git clone https://github.com/yangkaile123-del/dsh-token-saver node_modules/dsh-token-saver
+mkdir -p node_modules/@yangkaile123-del
+git clone https://github.com/yangkaile123-del/dsh-token-saver node_modules/@yangkaile123-del/dsh-token-saver
 ```
 
 在该 profile 的 `cordis.patch.yml` 末尾追加：
@@ -35,7 +36,7 @@ git clone https://github.com/yangkaile123-del/dsh-token-saver node_modules/dsh-t
 ```yaml
 - insert:
     - id: token-saver
-      name: dsh-token-saver
+      name: @yangkaile123-del/dsh-token-saver
       config:
         enabled: true
         tools: [bash, pwsh, job_output]

@@ -1,5 +1,5 @@
 {
-  "name": "dsh-token-saver",
+  "name": "@yangkaile123-del/dsh-token-saver",
   "version": "0.3.8",
   "description": "DSH Mobile（手机版 DSH / Android）插件：工具输出进上下文前压缩，全文归档，输入框小条显示每个会话省了多少",
   "type": "module",
@@ -65,5 +65,8 @@
         "@deepseek-ai/dsh-client-ui-conversation"
       ]
     }
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }
